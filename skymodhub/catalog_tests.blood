@@ -1,0 +1,140 @@
+namespace skymodhub
+
+test "extract_all_bools discovers nested jsonc toggles and skips noise" {
+    let raw = "{\n  // Skyblock section\n  \"dungeons\": {\n    \"enableMap\": true,\n    \"debug\": true,\n    \"position\": { \"centerX\": true }\n  },\n  \"mining\": { \"powderTracker\": false, },\n}\n"
+    let found = extract_all_bools(std.bytes.of_str(raw).view_of(), 4, 100)
+    assert found.len() == 2
+    assert found[0].key_path == "dungeons.enableMap"
+    assert found[0].value
+    assert found[1].key_path == "mining.powderTracker"
+    assert !found[1].value
+}
+
+test "extract_all_bools discovers module array toggles" {
+    let raw = "[\n  {\"name\":\"Dungeon Map\",\"enabled\":true,\"settings\":{}},\n  {\"name\":\"Better Party Finder\",\"enabled\":false,\"settings\":{}}\n]\n"
+    let found = extract_all_bools(std.bytes.of_str(raw).view_of(), 4, 100)
+    assert found.len() == 2
+    assert found[0].key_path == "@array:Dungeon Map"
+    assert found[0].value
+    assert found[1].key_path == "@array:Better Party Finder"
+    assert !found[1].value
+}
+
+test "humanize and canonical signature match across different mod schemas" {
+    assert humanize_key_path("dungeons.dungeonMap.enableMap") == "Dungeons › Dungeon Map › Enable Map"
+    assert humanize_key_path("@array:Dungeon Map") == "Dungeon Map"
+
+    let (s1, _t1) = canonical_feature_sig("dungeons.dungeonMap.enableMap")
+    let (s2, _t2) = canonical_feature_sig("@array:Dungeon Map")
+    let (s3, _t3) = canonical_feature_sig("StellaNav.Map.mapEnabled")
+    assert s1 == s2
+    assert !s1.is_empty()
+    assert s3.is_empty() // only 1 domain token ("map") -> avoids overly noisy single-word merges
+}
+
+test "json_patch preserves jsonc comments on write" {
+    let raw = "{\n  // Keep this comment!\n  \"mining\": {\n    \"powderTracker\": true,\n  }\n}\n"
+    let patched = patch_bool_in(std.bytes.of_str(raw).view_of(), "mining.powderTracker", false)
+    assert patched.is_some()
+    let .Some(p) = patched else { return }
+    let out = std.bytes.to_str(p.view_of()) ?? ""
+    assert out.contains("// Keep this comment!")
+    assert out.contains("\"powderTracker\": false,")
+}
+
+test "dynamic overlap builder clusters arbitrary new mods without hardcoding" {
+    let mods: Vec<ModEntry> = [
+        ModEntry { id: "newmod_a", name: "NewMod A", version: "1.0", description: "", jar_name: "a.jar", config_files: ["config/a.json"], toggle_count: 1, any_on: true, accent_rgb: 0x3b82f6 }
+        ModEntry { id: "newmod_b", name: "NewMod B", version: "1.0", description: "", jar_name: "b.jar", config_files: ["config/b.json"], toggle_count: 1, any_on: true, accent_rgb: 0x10b981 }
+    ]
+    let (sig_a, _ta) = canonical_feature_sig("garden.pestWaypoint.enabled")
+    let (sig_b, _tb) = canonical_feature_sig("farming.pestWaypoints")
+    assert sig_a == sig_b
+    let toggles: Vec<ToggleEntry> = [
+        ToggleEntry { mod_ix: 0, config_path: "config/a.json", key_path: "garden.pestWaypoint.enabled", label: "Pest Waypoint", sig: sig_a, category: .Farming, base_val: true, cur_val: true }
+        ToggleEntry { mod_ix: 1, config_path: "config/b.json", key_path: "farming.pestWaypoints", label: "Pest Waypoints", sig: sig_b, category: .Farming, base_val: true, cur_val: true }
+    ]
+    let groups = build_overlap_groups(mods.view_of(), toggles.view_of())
+    assert groups.len() == 1
+
+    let s = initial_state()
+    s.mods = move mods
+    s.toggles = move toggles
+    s.groups = move groups
+    assert count_live_conflicts(s) == 1
+
+    set_group_owner(mut s, 0, 0)
+    assert count_live_conflicts(s) == 0
+    assert count_pending_changes(s) == 1
+    assert s.toggles[0].cur_val
+    assert !s.toggles[1].cur_val
+
+    reset_changes(mut s)
+    assert count_pending_changes(s) == 0
+    assert count_live_conflicts(s) == 1
+}
+
+test "apply_real_configs creates backup and writes atomically via MemFs" {
+    provide { std.sys.MemFs } {
+        let orig = "{\n  // user comment\n  \"powderTracker\": true\n}\n"
+        let path = "/mc/config/anymod.jsonc"
+        let d1 = std.sys.Fs.make_dir_all("/mc/config") catch { std.sys.IoError { .. } => assert false }
+        let s1 = std.sys.write_text(path, orig) catch { std.sys.IoError { .. } => assert false }
+        let _ = (d1, s1)
+
+        let s = initial_state()
+        s.live_mode = true
+        s.active_instance_path = "/mc"
+        s.mods = [
+            ModEntry { id: "anymod", name: "AnyMod", version: "1.0", description: "", jar_name: "anymod.jar", config_files: ["config/anymod.jsonc"], toggle_count: 1, any_on: true, accent_rgb: 0x06b6d4 }
+        ]
+        s.toggles = [
+            ToggleEntry { mod_ix: 0, config_path: "config/anymod.jsonc", key_path: "powderTracker", label: "Powder Tracker", sig: "powder_tracker", category: .Mining, base_val: true, cur_val: true }
+        ]
+
+        flip_toggle(mut s, 0)
+        assert count_pending_changes(s) == 1
+        apply_real_configs(mut s)
+        assert count_pending_changes(s) == 0
+
+        let after_bytes: Vec<u8> = std.sys.Fs.read(path) catch { std.sys.IoError { .. } => {
+            assert false
+            []
+        } }
+        let bak_bytes: Vec<u8> = std.sys.Fs.read("${path}.skymodhub.bak") catch { std.sys.IoError { .. } => {
+            assert false
+            []
+        } }
+        let after = std.bytes.to_str(after_bytes.view_of()) ?? ""
+        assert after.contains("// user comment")
+        assert after.contains("\"powderTracker\": false")
+        assert (std.bytes.to_str(bak_bytes.view_of()) ?? "") == orig
+    }
+}
+
+priv fn test_mod_entry(id: str, name: str, desc: str) -> ModEntry {
+    ModEntry { id: id.clone(), name: name.clone(), version: "1.0", description: desc.clone(), jar_name: "${id}.jar", config_files: [], toggle_count: 0, any_on: false, accent_rgb: 0 }
+}
+
+test "excludes rendering, optimization, and library mods generically" {
+    assert is_non_gameplay_mod(test_mod_entry("sodium", "Sodium", "A modern rendering engine"), "{}")
+    assert is_non_gameplay_mod(test_mod_entry("sodium-extra", "Sodium Extra", "Extra options for Sodium"), "{}")
+    assert is_non_gameplay_mod(test_mod_entry("lithium", "Lithium", "Optimizes game logic"), "{}")
+    assert is_non_gameplay_mod(test_mod_entry("iris", "Iris", "Shader pack loader"), "{}")
+    assert is_non_gameplay_mod(test_mod_entry("fabric-api", "Fabric API", "Core hooks"), "{}")
+    assert is_non_gameplay_mod(test_mod_entry("cool_lib", "CoolLib", "Helper"), "{\"custom\":{\"modmenu\":{\"badges\":[\"library\"]}}}")
+    assert !is_non_gameplay_mod(test_mod_entry("skyblocker", "Skyblocker", "Hypixel Skyblock mod"), "{}")
+    assert !is_non_gameplay_mod(test_mod_entry("skyhanni", "SkyHanni", "Hypixel Skyblock QoL"), "{}")
+    assert !is_non_gameplay_mod(test_mod_entry("sbo", "SBO", "Skyblock Overhaul"), "{}")
+    assert !is_non_gameplay_mod(test_mod_entry("feesh", "Feesh", "Hypixel Skyblock fishing alerts"), "{}")
+}
+
+test "auto-infers toggle categories across arbitrary mods" {
+    assert infer_category("dungeons.dungeonMap.enableMap", "Dungeon Map", "skyblocker") == .Dungeons
+    assert infer_category("mining.powderTracker.enabled", "Powder Tracker", "skyhanni") == .Mining
+    assert infer_category("garden.pests.pestWaypoint.enabled", "Pest Waypoint", "skyhanni") == .Farming
+    assert infer_category("slayer.bossSpawnAlert", "Boss Spawn Alert", "anymod") == .Combat
+    assert infer_category("bazaar.orderTracker", "Order Tracker", "btrbz") == .Economy
+    assert infer_category("Alerts.alertOnRareSeaCreatures", "Rare Sea Creatures", "feesh") == .Fishing
+    assert infer_category("ui.cleanTooltips", "Clean Tooltips", "newmod") == .HudQol
+}

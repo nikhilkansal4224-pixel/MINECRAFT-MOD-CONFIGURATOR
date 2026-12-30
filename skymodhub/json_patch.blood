@@ -1,0 +1,573 @@
+namespace skymodhub
+
+/// Byte span `(start, end, value)` of a JSON boolean literal `true` or `false`.
+@derive(Copy, Eq)
+pub struct BoolSpan {
+    pub start: u64
+    pub end: u64
+    pub value: bool
+}
+
+/// One real boolean toggle extracted from any JSON, JSONC, or Odin-style module array config.
+pub struct RawBool {
+    pub key_path: str
+    pub value: bool
+}
+
+priv fn is_ws(b: u8) -> bool {
+    b == ' ' || b == '\t' || b == '\n' || b == '\r'
+}
+
+priv fn is_ascii_alpha(b: u8) -> bool {
+    (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
+}
+
+priv fn is_ascii_upper(b: u8) -> bool {
+    b >= 'A' && b <= 'Z'
+}
+
+priv fn is_ascii_lower(b: u8) -> bool {
+    b >= 'a' && b <= 'z'
+}
+
+priv fn is_ascii_digit(b: u8) -> bool {
+    b >= '0' && b <= '9'
+}
+
+/// Skips ASCII whitespace as well as JSONC `//` line comments and `/* */` block comments.
+priv fn skip_ws(src: [u8], pos: u64) -> u64 {
+    let n = src.len()
+    loop (i: u64 = pos) {
+        if i >= n { return i }
+        let b = src[i]
+        if is_ws(b) {
+            continue(i + 1)
+        }
+        if b == '/' && i + 1 < n {
+            let nxt = src[i + 1]
+            if nxt == '/' {
+                let j = loop (k: u64 = i + 2) {
+                    if k >= n || src[k] == '\n' { break k }
+                    continue(k + 1)
+                }
+                continue(j)
+            }
+            if nxt == '*' {
+                let j = loop (k: u64 = i + 2) {
+                    if k + 1 >= n { break n }
+                    if src[k] == '*' && src[k + 1] == '/' { break k + 2 }
+                    continue(k + 1)
+                }
+                continue(j)
+            }
+        }
+        break i
+    }
+}
+
+/// Advances past a JSON double-quoted string starting at `pos` (where `src[pos] == '"'`).
+priv fn skip_string(src: [u8], pos: u64) -> u64 {
+    let n = src.len()
+    if pos >= n || src[pos] != '"' { return n }
+    loop (i: u64 = pos + 1) {
+        if i >= n { break n }
+        let b = src[i]
+        if b == '\\' {
+            if i + 1 >= n { break n }
+            continue(i + 2)
+        }
+        if b == '"' {
+            break i + 1
+        }
+        continue(i + 1)
+    }
+}
+
+/// Reads an unquoted JSON string slice starting at `pos` (returns `""` if escaped/invalid/too long).
+priv fn read_simple_string(src: [u8], pos: u64) -> Option<(str, u64)> {
+    let end = skip_string(src, pos)
+    if end > src.len() || end <= pos + 1 { return .None }
+    let inner_start = pos + 1
+    let inner_end = end - 1
+    if inner_end - inner_start > 120 {
+        return .None
+    }
+    let out = std.bytes.Bytes.with_capacity(inner_end - inner_start)
+    for i in inner_start..inner_end {
+        let b = src[i]
+        if b == '\\' {
+            return .None
+        }
+        out.push_byte(b)
+    }
+    let s = out.to_str() catch { std.Malformed { .. } => return .None }
+    .Some((move s, end))
+}
+
+/// Compares the raw JSON string at `src[pos]` against `want`.
+priv fn match_string_key(src: [u8], pos: u64, want: str) -> (bool, u64) {
+    let end = skip_string(src, pos)
+    if end > src.len() || end <= pos + 1 {
+        return (false, src.len())
+    }
+    let inner_start = pos + 1
+    let inner_end = end - 1
+    let wlen = want.len()
+    if inner_end - inner_start != wlen {
+        return (false, end)
+    }
+    for i in 0u64..wlen {
+        if src[inner_start + i] != want.byte(i) {
+            return (false, end)
+        }
+    }
+    (true, end)
+}
+
+/// Skips any JSON/JSONC value starting at `pos` cleanly with an explicit depth counter.
+priv fn skip_value(src: [u8], pos: u64) -> u64 {
+    let n = src.len()
+    let start = skip_ws(src, pos)
+    if start >= n { return n }
+    let first = src[start]
+    if first == '"' {
+        return skip_string(src, start)
+    }
+    if first == '{' || first == '[' {
+        loop (i: u64 = start + 1, d: u64 = 1) {
+            if i >= n { break n }
+            let j = skip_ws(src, i)
+            if j >= n { break n }
+            let c = src[j]
+            if c == '"' {
+                continue(skip_string(src, j), d)
+            }
+            if c == '{' || c == '[' {
+                continue(j + 1, d + 1)
+            }
+            if c == '}' || c == ']' {
+                if d <= 1 { break j + 1 }
+                continue(j + 1, d - 1)
+            }
+            continue(j + 1, d)
+        }
+    } else {
+        loop (i: u64 = start) {
+            if i >= n { break i }
+            let c = src[i]
+            if is_ws(c) || c == ',' || c == '}' || c == ']' || c == '/' {
+                break i
+            }
+            continue(i + 1)
+        }
+    }
+}
+
+/// Parses a literal `true` or `false` token at `pos`.
+priv fn parse_bool_literal(src: [u8], pos: u64) -> Option<BoolSpan> {
+    let n = src.len()
+    let p = skip_ws(src, pos)
+    if p + 4 <= n && src[p] == 't' && src[p + 1] == 'r' && src[p + 2] == 'u' && src[p + 3] == 'e' {
+        let after = p + 4
+        if after == n || is_ws(src[after]) || src[after] == ',' || src[after] == '}' || src[after] == ']' || src[after] == '/' {
+            return .Some(BoolSpan { start: p, end: after, value: true })
+        }
+    }
+    if p + 5 <= n && src[p] == 'f' && src[p + 1] == 'a' && src[p + 2] == 'l' && src[p + 3] == 's' && src[p + 4] == 'e' {
+        let after = p + 5
+        if after == n || is_ws(src[after]) || src[after] == ',' || src[after] == '}' || src[after] == ']' || src[after] == '/' {
+            return .Some(BoolSpan { start: p, end: after, value: false })
+        }
+    }
+    .None
+}
+
+/// Finds the value start offset for `key` directly inside the JSON object beginning at `obj_pos`.
+priv fn find_object_field(src: [u8], obj_pos: u64, key: str) -> Option<u64> {
+    let n = src.len()
+    let p = skip_ws(src, obj_pos)
+    if p >= n || src[p] != '{' { return .None }
+    loop (i: u64 = p + 1) {
+        let kstart = skip_ws(src, i)
+        if kstart >= n { break .None }
+        let c = src[kstart]
+        if c == '}' { break .None }
+        if c == ',' { continue(kstart + 1) }
+        if c != '"' { break .None }
+        let (matched, after_key) = match_string_key(src, kstart, key)
+        if after_key >= n { break .None }
+        let colon = skip_ws(src, after_key)
+        if colon >= n || src[colon] != ':' { break .None }
+        let val_start = skip_ws(src, colon + 1)
+        if matched {
+            break .Some(val_start)
+        }
+        let after_val = skip_value(src, val_start)
+        let sep = skip_ws(src, after_val)
+        if sep >= n { break .None }
+        if src[sep] == ',' {
+            continue(sep + 1)
+        }
+        if src[sep] == '}' {
+            break .None
+        }
+        break .None
+    }
+}
+
+/// Checks whether the JSON string literal at `val_pos` equals `want`.
+priv fn value_equals_str(src: [u8], val_pos: u64, want: str) -> bool {
+    let p = skip_ws(src, val_pos)
+    if p >= src.len() || src[p] != '"' { return false }
+    let (matched, _end) = match_string_key(src, p, want)
+    matched
+}
+
+/// Finds the boolean token span for a dot-separated object path or `@array:<Module Name>`.
+pub fn find_bool_span(src: [u8], key_path: str) -> Option<BoolSpan> {
+    if key_path.starts_with("@array:") {
+        let target: view str = key_path[7..]
+        let p = skip_ws(src, 0)
+        if p >= src.len() || src[p] != '[' { return .None }
+        return loop (i: u64 = p + 1) {
+            let elem = skip_ws(src, i)
+            if elem >= src.len() { break .None }
+            let c = src[elem]
+            if c == ']' { break .None }
+            if c == ',' { continue(elem + 1) }
+            if c == '{' {
+                if find_object_field(src, elem, "name") is .Some(name_pos) {
+                    if value_equals_str(src, name_pos, target.to_owned()) {
+                        if find_object_field(src, elem, "enabled") is .Some(en_pos) {
+                            break parse_bool_literal(src, en_pos)
+                        }
+                        break .None
+                    }
+                }
+            }
+            let next = skip_value(src, elem)
+            let sep = skip_ws(src, next)
+            if sep >= src.len() { break .None }
+            if src[sep] == ',' {
+                continue(sep + 1)
+            }
+            break .None
+        }
+    }
+
+    let parts = key_path.split(".")
+    if parts.is_empty() { return .None }
+    let cur = skip_ws(src, 0)
+    for pi in 0u64..parts.len() {
+        let part = parts[pi]
+        let .Some(val_pos) = find_object_field(src, cur, part) else {
+            return .None
+        }
+        cur = val_pos
+    }
+    parse_bool_literal(src, cur)
+}
+
+/// Reads a boolean value from raw JSON/JSONC bytes.
+pub fn read_bool_in(src: [u8], key_path: str) -> Option<bool> {
+    match find_bool_span(src, key_path) {
+        .Some(sp) => .Some(sp.value)
+        .None => .None
+    }
+}
+
+/// Patches a single boolean key inside raw JSON/JSONC bytes, preserving 100% of formatting,
+/// indentation, key order, unknown keys, and JSONC comments.
+pub fn patch_bool_in(src: [u8], key_path: str, new_value: bool) -> Option<Vec<u8>> {
+    let .Some(sp) = find_bool_span(src, key_path) else {
+        return .None
+    }
+    let out = std.bytes.Bytes.with_capacity(src.len() + 2)
+    out.push_bytes(src[0..sp.start])
+    if new_value {
+        out.push_str("true")
+    } else {
+        out.push_str("false")
+    }
+    out.push_bytes(src[sp.end..src.len()])
+    .Some(std.bytes.Bytes.into_vec(move out))
+}
+
+/// True when a config key name is layout/internal noise rather than a user-facing feature toggle.
+priv fn is_noisy_key(k: str) -> bool {
+    let lk = std.text.ascii_lower_str(k)
+    lk == "centerx" || lk == "centery" || lk == "ignorecustomscale" ||
+    lk == "firstinstall" || lk == "editing" || lk == "debug" ||
+    lk == "telemetry" || lk == "migrated" || lk == "hasseen" ||
+    lk == "alreadyshown" || lk == "showonce" || lk == "dev" ||
+    lk == "storage" || lk == "about" || lk == "lastversion" ||
+    lk == "hud_positions" || lk == "position" || lk == "pos" ||
+    lk.ends_with("pos") || lk.ends_with("position")
+}
+
+/// Recursively collects boolean toggles from a JSON/JSONC object up to `max_depth`.
+priv fn collect_object_bools(
+    src: [u8],
+    obj_pos: u64,
+    prefix: str,
+    depth: u64,
+    max_depth: u64,
+    max_out: u64,
+    mut out: Vec<RawBool>,
+) -> u64 {
+    let n = src.len()
+    let p = skip_ws(src, obj_pos)
+    if p >= n || src[p] != '{' || depth > max_depth || out.len() >= max_out {
+        return skip_value(src, obj_pos)
+    }
+    loop (i: u64 = p + 1) {
+        if out.len() >= max_out { break skip_value(src, p) }
+        let kstart = skip_ws(src, i)
+        if kstart >= n { break n }
+        let c = src[kstart]
+        if c == '}' { break kstart + 1 }
+        if c == ',' { continue(kstart + 1) }
+        if c != '"' { break skip_value(src, p) }
+        let key_res = read_simple_string(src, kstart)
+        let (key, after_key) = match move key_res {
+            .Some(pair) => move pair
+            .None => {
+                let sk = skip_string(src, kstart)
+                let col = skip_ws(src, sk)
+                if col >= n || src[col] != ':' { break n }
+                let after_v = skip_value(src, col + 1)
+                let sep = skip_ws(src, after_v)
+                if sep < n && src[sep] == ',' { continue(sep + 1) }
+                break if sep < n { sep + 1 } else { n }
+            }
+        }
+        let colon = skip_ws(src, after_key)
+        if colon >= n || src[colon] != ':' { break n }
+        let val_start = skip_ws(src, colon + 1)
+        if val_start >= n { break n }
+
+        let skip_branch = is_noisy_key(key) || key.contains(".")
+        let after_val = if skip_branch {
+            skip_value(src, val_start)
+        } else if parse_bool_literal(src, val_start) is .Some(sp) {
+            let full_path = if prefix.is_empty() { key.clone() } else { "${prefix}.${key}" }
+            out.push(RawBool { key_path: move full_path, value: sp.value })
+            sp.end
+        } else if src[val_start] == '{' && depth < max_depth {
+            let next_prefix = if prefix.is_empty() { key.clone() } else { "${prefix}.${key}" }
+            collect_object_bools(src, val_start, next_prefix, depth + 1, max_depth, max_out, mut out)
+        } else {
+            skip_value(src, val_start)
+        }
+
+        let sep = skip_ws(src, after_val)
+        if sep >= n { break n }
+        if src[sep] == ',' { continue(sep + 1) }
+        if src[sep] == '}' { break sep + 1 }
+        break sep
+    }
+}
+
+/// Extracts all meaningful boolean toggles from ANY JSON/JSONC object file OR Odin-style module array.
+pub fn extract_all_bools(src: [u8], max_depth: u64, max_out: u64) -> Vec<RawBool> {
+    let out: Vec<RawBool> = []
+    let p = skip_ws(src, 0)
+    if p >= src.len() { return out }
+    let first = src[p]
+    if first == '{' {
+        let _end = collect_object_bools(src, p, "", 0, max_depth, max_out, mut out)
+        return out
+    }
+    if first == '[' {
+        // Odin-style module array: [{ "name": "...", "enabled": true/false, ... }]
+        let _end = loop (i: u64 = p + 1) {
+            if out.len() >= max_out { break src.len() }
+            let elem = skip_ws(src, i)
+            if elem >= src.len() { break src.len() }
+            let c = src[elem]
+            if c == ']' { break elem + 1 }
+            if c == ',' { continue(elem + 1) }
+            if c == '{' {
+                if find_object_field(src, elem, "name") is .Some(name_pos) {
+                    if read_simple_string(src, name_pos) is .Some((mod_name, _ne)) {
+                        if !mod_name.is_empty() && !mod_name.contains(".") {
+                            if find_object_field(src, elem, "enabled") is .Some(en_pos) {
+                                if parse_bool_literal(src, en_pos) is .Some(sp) {
+                                    out.push(RawBool { key_path: "@array:${mod_name}", value: sp.value })
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            let next = skip_value(src, elem)
+            let sep = skip_ws(src, next)
+            if sep >= src.len() { break src.len() }
+            if src[sep] == ',' { continue(sep + 1) }
+            break sep
+        }
+    }
+    out
+}
+
+priv fn flush_token(mut out: Vec<str>, mut cur: std.bytes.Bytes) {
+    if cur.is_empty() { return }
+    let w_res = try cur.to_str()
+    if move w_res is .Ok(w) {
+        if !w.is_empty() { out.push(move w) }
+    }
+    cur.clear()
+}
+
+/// Splits camelCase, PascalCase, snake_case, kebab-case, and dot segments into lowercase ASCII word tokens.
+pub fn split_identifier_tokens(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let cur = std.bytes.Bytes.new()
+    let n = s.len()
+    for i in 0u64..n {
+        let b = s.byte(i)
+        if is_ascii_alpha(b) {
+            if i > 0 && is_ascii_upper(b) {
+                let prev = s.byte(i - 1)
+                let next_lower = i + 1 < n && is_ascii_lower(s.byte(i + 1))
+                if is_ascii_lower(prev) || is_ascii_digit(prev) || (is_ascii_upper(prev) && next_lower) {
+                    flush_token(mut out, mut cur)
+                }
+            }
+            let low: u8 = if is_ascii_upper(b) { b + 32u8 } else { b }
+            cur.push_byte(low)
+        } else {
+            flush_token(mut out, mut cur)
+        }
+    }
+    flush_token(mut out, mut cur)
+    out
+}
+
+priv fn capitalize_word(w: str) -> str {
+    if w.is_empty() { return "" }
+    let out = std.bytes.Bytes.with_capacity(w.len())
+    let first = w.byte(0)
+    let up: u8 = if is_ascii_lower(first) { first - 32u8 } else { first }
+    out.push_byte(up)
+    for i in 1u64..w.len() {
+        out.push_byte(w.byte(i))
+    }
+    out.to_str() catch { std.Malformed { .. } => w.clone() }
+}
+
+/// Formats any raw config key path into a clean human-readable label.
+/// e.g. `dungeons.dungeonMap.enableMap` -> `Dungeon Map › Enable Map`
+pub fn humanize_key_path(key_path: str) -> str {
+    if key_path.starts_with("@array:") {
+        let tail: view str = key_path[7..]
+        return tail.to_owned()
+    }
+    let parts = key_path.split(".")
+    let labels: Vec<str> = []
+    for i in 0u64..parts.len() {
+        let toks = split_identifier_tokens(parts[i])
+        let words: Vec<str> = []
+        for t in toks {
+            words.push(capitalize_word(t))
+        }
+        if !words.is_empty() {
+            labels.push(std.text.join(words, " "))
+        }
+    }
+    std.text.join(labels, " › ")
+}
+
+priv fn is_stopword(w: str) -> bool {
+    w == "enable" || w == "enabled" || w == "disable" || w == "disabled" ||
+    w == "show" || w == "hide" || w == "hidden" || w == "toggle" || w == "toggled" ||
+    w == "display" || w == "overlay" || w == "better" || w == "fancy" || w == "custom" ||
+    w == "auto" || w == "use" || w == "allow" || w == "prevent" || w == "include" ||
+    w == "require" || w == "only" || w == "the" || w == "for" || w == "with" ||
+    w == "and" || w == "not" || w == "all" || w == "new" || w == "old" || w == "mod" ||
+    w == "config" || w == "settings" || w == "setting" || w == "general" ||
+    w == "visuals" || w == "visual" || w == "helpers" || w == "helper" ||
+    w == "misc" || w == "features" || w == "feature" || w == "info" || w == "hud" ||
+    w == "pos" || w == "position" || w == "text" || w == "color" || w == "colors" ||
+    w == "colored" || w == "chroma" || w == "scale" || w == "sound" || w == "sounds" ||
+    w == "chat" || w == "message" || w == "messages" || w == "warning" || w == "warnings" ||
+    w == "alert" || w == "alerts" || w == "notification" || w == "notifications" ||
+    w == "notify" || w == "title" || w == "tracker" || w == "tracking" || w == "widget" ||
+    w == "screen" || w == "menu" || w == "gui" || w == "keybind" || w == "keybinds" ||
+    w == "stellanav" || w == "options" || w == "option" || w == "mode" || w == "style" ||
+    w == "size" || w == "type" || w == "format" || w == "background" || w == "border" ||
+    w == "outline" || w == "shadow" || w == "glow" || w == "alpha" || w == "opacity" ||
+    w == "radius" || w == "width" || w == "height" || w == "center" || w == "ignore" ||
+    w == "edit" || w == "editing" || w == "debug" || w == "dev" || w == "compact" ||
+    w == "short" || w == "simple" || w == "full" || w == "extra" || w == "force" ||
+    w == "mark" || w == "send" || w == "copy" || w == "share" || w == "click" ||
+    w == "clicked" || w == "close" || w == "open" || w == "reset" || w == "save" ||
+    w == "load" || w == "update" || w == "check" || w == "value" || w == "values" ||
+    w == "count" || w == "counter" || w == "list" || w == "bar" || w == "box" ||
+    w == "line" || w == "lines" || w == "label" || w == "labels" || w == "name" ||
+    w == "names" || w == "icon" || w == "icons" || w == "item" || w == "items" ||
+    w == "slot" || w == "slots" || w == "inventory" || w == "player" || w == "mob" ||
+    w == "mobs" || w == "boss" || w == "bosses" || w == "room" || w == "rooms" ||
+    w == "time" || w == "timer" || w == "times" || w == "delay" || w == "speed" ||
+    w == "threshold" || w == "limit" || w == "max" || w == "min" || w == "default"
+}
+
+priv fn singularize(w: str) -> str {
+    let n = w.len()
+    if n > 4 && w.ends_with("ies") {
+        let stem: view str = w[0..(n - 3)]
+        return "${stem}y"
+    }
+    if n > 4 && w.ends_with("s") && !w.ends_with("ss") && !w.ends_with("us") {
+        let stem: view str = w[0..(n - 1)]
+        return stem.to_owned()
+    }
+    w.clone()
+}
+
+priv fn extract_domain_tokens(raw: str) -> Vec<str> {
+    let toks = split_identifier_tokens(raw)
+    let kept: Vec<str> = []
+    for t in toks {
+        let st = singularize(t)
+        if st.len() >= 3 && !is_stopword(st) {
+            let dup = false
+            for k in kept {
+                if k == st { dup = true }
+            }
+            if !dup {
+                kept.push(move st)
+            }
+        }
+    }
+    kept
+}
+
+/// Computes a generic, mod-agnostic canonical feature signature `(sig, title)` for automatic
+/// cross-mod overlap clustering. Checks the leaf segment first so `farming.pestWaypoints` and
+/// `garden.pestWaypoint.enabled` both resolve to `pest_waypoint` ("Pest Waypoint").
+pub fn canonical_feature_sig(key_path: str) -> (str, str) {
+    let kept = if key_path.starts_with("@array:") {
+        let tail: view str = key_path[7..]
+        extract_domain_tokens(tail.to_owned())
+    } else {
+        let parts = key_path.split(".")
+        let leaf = parts[parts.len() - 1]
+        let leaf_toks = extract_domain_tokens(leaf)
+        if leaf_toks.len() >= 2 {
+            move leaf_toks
+        } else if parts.len() >= 2 {
+            extract_domain_tokens("${parts[parts.len() - 2]} ${leaf}")
+        } else {
+            move leaf_toks
+        }
+    }
+    if kept.len() < 2 {
+        return ("", "")
+    }
+    let a = kept[0].clone()
+    let b = kept[1].clone()
+    let sig = if a <= b { "${a}_${b}" } else { "${b}_${a}" }
+    let title = "${capitalize_word(a)} ${capitalize_word(b)}"
+    (move sig, move title)
+}

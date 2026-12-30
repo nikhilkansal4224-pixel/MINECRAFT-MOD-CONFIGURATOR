@@ -1,0 +1,877 @@
+namespace skymodhub
+
+/// Messages emitted by the generic zero-hardcode SkyModHub UI.
+@derive(Eq)
+pub enum Msg {
+    SelectTab { tab: ViewTab }
+    SelectCategory { cat: Category }
+    SearchChanged { text: str }
+    InstancePathChanged { text: str }
+    LoadCustomInstance
+    SelectInstance { ix: u64 }
+    RescanInstances
+    InspectMod { mod_ix: i64 }
+    ToggleOnlyLiveConflicts
+    ToggleOnlyConfigurable
+    ToggleOnlyEnabled
+    ToggleShowExcluded
+    SetGroupOwner { g_ix: u64, owner: i64 }
+    FlipToggle { ti: u64 }
+    AutoResolveAll
+    TogglePreview
+    ClosePreview
+    ResetAll
+    ApplyReal
+}
+
+// Palette helpers
+priv fn bg_app() -> ui.Color { ui.Color.from_rgb(0x0b0f16, 1.0) }
+priv fn bg_sidebar() -> ui.Color { ui.Color.from_rgb(0x101620, 1.0) }
+priv fn bg_card() -> ui.Color { ui.Color.from_rgb(0x151d2a, 1.0) }
+priv fn bg_card_alt() -> ui.Color { ui.Color.from_rgb(0x192232, 1.0) }
+priv fn bg_chip() -> ui.Color { ui.Color.from_rgb(0x1b2536, 1.0) }
+priv fn bg_chip_hover() -> ui.Color { ui.Color.from_rgb(0x253249, 1.0) }
+priv fn bg_topbar() -> ui.Color { ui.Color.from_rgb(0x0e141d, 1.0) }
+priv fn border_subtle() -> ui.Color { ui.Color.from_rgb(0x243044, 1.0) }
+priv fn border_strong() -> ui.Color { ui.Color.from_rgb(0x33445f, 1.0) }
+priv fn ink_primary() -> ui.Color { ui.Color.from_rgb(0xeaf0f6, 1.0) }
+priv fn ink_secondary() -> ui.Color { ui.Color.from_rgb(0x9fb0c7, 1.0) }
+priv fn ink_muted() -> ui.Color { ui.Color.from_rgb(0x6e809a, 1.0) }
+priv fn accent_blue() -> ui.Color { ui.Color.from_rgb(0x3b82f6, 1.0) }
+priv fn accent_green() -> ui.Color { ui.Color.from_rgb(0x22c55e, 1.0) }
+priv fn accent_amber() -> ui.Color { ui.Color.from_rgb(0xf59e0b, 1.0) }
+priv fn accent_red() -> ui.Color { ui.Color.from_rgb(0xef4444, 1.0) }
+priv fn accent_cyan() -> ui.Color { ui.Color.from_rgb(0x06b6d4, 1.0) }
+
+priv fn text_style(mut v: ui.View<Msg>, size: f32, face: u8, color: ui.Color) -> ui.StyleId {
+    v.style(ui.Style {
+        font: ui.Font.sized(size, face)
+        color: .Some(color)
+    })
+}
+
+priv fn pill_badge(
+    mut v: ui.View<Msg>,
+    key: str,
+    label: str,
+    fg: ui.Color,
+    bg: ui.Color,
+    border: ui.Color,
+) {
+    let box_st = v.style(ui.Style {
+        bg: .Some(bg)
+        border_w: 1.0
+        border: .Some(border)
+        radius: 999.0
+        corners: .Capsule
+        pad: ui.Insets.xy(8.0, 2.5)
+    })
+    let lbl_st = text_style(mut v, 10.0, ui.FACE_SEMIBOLD, fg)
+    v.row(key, ui.Box { style: box_st, w: .Hug, h: .Hug, align: .Center }) { mut v =>
+        v.text("t", label, lbl_st)
+    }
+}
+
+priv fn action_btn(
+    mut v: ui.View<Msg>,
+    key: str,
+    label: str,
+    primary: bool,
+    tint: ui.Color,
+    move msg: Msg,
+) {
+    let bg = if primary { tint } else { bg_chip() }
+    let hov = if primary { ui.Color.mix_srgb(tint, ui.Color.from_rgb(0xffffff, 1.0), 0.14) } else { bg_chip_hover() }
+    let prs = if primary { ui.Color.mix_srgb(tint, ui.Color.from_rgb(0x000000, 1.0), 0.14) } else { ui.Color.from_rgb(0x2c3b54, 1.0) }
+    let brd = if primary { ui.Color.with_alpha(tint, 0.9) } else { border_subtle() }
+    let fg = if primary { ui.Color.from_rgb(0xffffff, 1.0) } else { ink_primary() }
+    let st = v.style(ui.Style {
+        bg: .Some(bg)
+        hover_bg: .Some(hov)
+        pressed_bg: .Some(prs)
+        border_w: 1.0
+        border: .Some(brd)
+        radius: 7.0
+        corners: .Rounded
+        pad: ui.Insets.xy(11.0, 5.5)
+    })
+    let lbl_st = text_style(mut v, 11.5, ui.FACE_SEMIBOLD, fg)
+    v.row(key, ui.Box { style: st, w: .Hug, h: .Hug, align: .Center, justify: .Center }) { mut v =>
+        v.text("t", label, lbl_st)
+    }
+    v.on_click(move msg)
+}
+
+priv fn nav_item(
+    mut v: ui.View<Msg>,
+    key: str,
+    label: str,
+    count: str,
+    active: bool,
+    badge_accent: ui.Color,
+    move msg: Msg,
+) {
+    let bg = if active { ui.Color.from_rgb(0x1b2940, 1.0) } else { ui.Color.clear() }
+    let hov = if active { ui.Color.from_rgb(0x20314b, 1.0) } else { ui.Color.from_rgb(0x172030, 1.0) }
+    let brd = if active { ui.Color.from_rgb(0x2e4a73, 1.0) } else { ui.Color.clear() }
+    let fg = if active { ink_primary() } else { ink_secondary() }
+    let row_st = v.style(ui.Style {
+        bg: .Some(bg)
+        hover_bg: .Some(hov)
+        pressed_bg: .Some(ui.Color.from_rgb(0x243857, 1.0))
+        border_w: if active { 1.0 } else { 0.0 }
+        border: .Some(brd)
+        radius: 8.0
+        corners: .Rounded
+        pad: ui.Insets.xy(10.0, 6.5)
+    })
+    let lbl_st = text_style(mut v, 12.0, if active { ui.FACE_SEMIBOLD } else { ui.FACE_MEDIUM }, fg)
+    let cnt_st = text_style(mut v, 10.0, ui.FACE_SEMIBOLD, badge_accent)
+    v.row(key, ui.Box { style: row_st, w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween }) { mut v =>
+        v.text("lbl", label, lbl_st)
+        let cnt_box = v.style(ui.Style {
+            bg: .Some(ui.Color.with_alpha(badge_accent, 0.14))
+            radius: 999.0
+            corners: .Capsule
+            pad: ui.Insets.xy(6.5, 1.5)
+        })
+        v.row("cnt", ui.Box { style: cnt_box, w: .Hug, h: .Hug, align: .Center }) { mut v =>
+            v.text("n", count, cnt_st)
+        }
+    }
+    v.on_click(move msg)
+}
+
+priv fn category_item(
+    mut v: ui.View<Msg>,
+    key: str,
+    cat: Category,
+    count: u64,
+    active: bool,
+) {
+    let dot_color = ui.Color.from_rgb(category_color_rgb(cat), 1.0)
+    let bg = if active { ui.Color.from_rgb(0x192334, 1.0) } else { ui.Color.clear() }
+    let hov = ui.Color.from_rgb(0x161f2e, 1.0)
+    let row_st = v.style(ui.Style {
+        bg: .Some(bg)
+        hover_bg: .Some(hov)
+        pressed_bg: .Some(ui.Color.from_rgb(0x1f2b3f, 1.0))
+        radius: 7.0
+        corners: .Rounded
+        pad: ui.Insets.xy(10.0, 4.5)
+    })
+    let dot_st = v.style(ui.Style {
+        bg: .Some(dot_color)
+        corners: .Circle
+    })
+    let lbl_st = text_style(mut v, 11.5, if active { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }, if active { ink_primary() } else { ink_secondary() })
+    let cnt_st = text_style(mut v, 10.5, ui.FACE_REGULAR, ink_muted())
+    v.row(key, ui.Box { style: row_st, w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween }) { mut v =>
+        v.row("left", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+            v.rect("dot", ui.Box { style: dot_st, w: .Fixed { pt: 6.5 }, h: .Fixed { pt: 6.5 } })
+            v.text("lbl", category_label(cat), lbl_st)
+        }
+        v.text("cnt", "$count", cnt_st)
+    }
+    v.on_click(.SelectCategory { cat })
+}
+
+priv fn draw_sidebar(s: AppState, mut v: ui.View<Msg>) {
+    let sb_st = v.style(ui.Style {
+        bg: .Some(bg_sidebar())
+        pad: ui.Insets.all(14.0)
+    })
+    let sep_st = v.style(ui.Style { bg: .Some(border_subtle()) })
+    let brand_st = text_style(mut v, 16.0, ui.FACE_BOLD, ink_primary())
+    let sub_st = text_style(mut v, 10.5, ui.FACE_REGULAR, ink_muted())
+    let sec_st = text_style(mut v, 10.0, ui.FACE_SEMIBOLD, ink_muted())
+    let live_conflicts = count_live_conflicts(s)
+
+    v.scroll("sidebar_scroll", ui.Box { style: sb_st, w: .Fixed { pt: 248.0 }, h: .Fill, gap: 12.0 }) { mut v =>
+        // Brand
+        v.col("brand", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
+            v.row("brand_row", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                let icon_bg = v.style(ui.Style {
+                    bg: .Some(ui.Color.from_rgb(0x1d4ed8, 1.0))
+                    radius: 8.0
+                    corners: .Squircle
+                })
+                let icon_fg = text_style(mut v, 11.5, ui.FACE_BOLD, ui.Color.from_rgb(0xffffff, 1.0))
+                v.row("logo", ui.Box { style: icon_bg, w: .Fixed { pt: 28.0 }, h: .Fixed { pt: 28.0 }, align: .Center, justify: .Center }) { mut v =>
+                    v.text("g", "SM", icon_fg)
+                }
+                v.col("bt", ui.Box { w: .Hug, h: .Hug, gap: 1.0 }) { mut v =>
+                    v.text("name", "SkyModHub", brand_st)
+                    v.text("ver", "Zero-Config Mod Manager", sub_st)
+                }
+            }
+            v.row("mode_row", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                if s.live_mode {
+                    pill_badge(mut v, "live", "AUTO-DISCOVER", accent_green(), ui.Color.with_alpha(accent_green(), 0.14), ui.Color.with_alpha(accent_green(), 0.38))
+                    pill_badge(mut v, "jars", "${s.total_jars_found} JARS", ink_secondary(), bg_chip(), border_subtle())
+                } else {
+                    pill_badge(mut v, "off", "NO INSTANCE", accent_amber(), ui.Color.with_alpha(accent_amber(), 0.14), ui.Color.with_alpha(accent_amber(), 0.35))
+                }
+            }
+        }
+
+        v.rect("sep1", ui.Box { style: sep_st, w: .Fill, h: .Fixed { pt: 1.0 } })
+
+        // Instance selector
+        v.col("instances", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
+            v.row("ih", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween }) { mut v =>
+                v.text("inst_hdr", "INSTANCES", sec_st)
+                let res_st = text_style(mut v, 10.0, ui.FACE_SEMIBOLD, accent_blue())
+                v.row("rescan", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets.xy(4.0, 1.0) }) { mut v =>
+                    v.text("rt", "Rescan", res_st)
+                }
+                v.on_click(.RescanInstances)
+            }
+            if s.instances.is_empty() {
+                v.text("no_inst", "No launcher instances found", sub_st)
+            } else {
+                for ii in 0u64..s.instances.len() {
+                    let inst = s.instances[ii]
+                    let active = s.active_instance_path == inst.path
+                    let ibg = if active { ui.Color.from_rgb(0x162922, 1.0) } else { ui.Color.from_rgb(0x131a26, 1.0) }
+                    let ibrd = if active { ui.Color.with_alpha(accent_green(), 0.55) } else { border_subtle() }
+                    let ist = v.style(ui.Style {
+                        bg: .Some(ibg)
+                        hover_bg: .Some(ui.Color.from_rgb(0x1b2738, 1.0))
+                        border_w: 1.0
+                        border: .Some(ibrd)
+                        radius: 7.0
+                        corners: .Rounded
+                        pad: ui.Insets.xy(9.0, 6.0)
+                    })
+                    let nm_st = text_style(mut v, 11.0, if active { ui.FACE_SEMIBOLD } else { ui.FACE_MEDIUM }, if active { ink_primary() } else { ink_secondary() })
+                    let ln_st = text_style(mut v, 9.5, ui.FACE_REGULAR, if active { accent_green() } else { ink_muted() })
+                    v.col_at("inst", ii, ui.Box { style: ist, w: .Fill, h: .Hug, gap: 1.0 }) { mut v =>
+                        v.text("ln", inst.launcher, ln_st)
+                        v.text("nm", inst.label, nm_st)
+                    }
+                    v.on_click(.SelectInstance { ix: ii })
+                }
+            }
+        }
+
+        v.rect("sep2", ui.Box { style: sep_st, w: .Fill, h: .Fixed { pt: 1.0 } })
+
+        // Primary navigation
+        v.col("nav", ui.Box { w: .Fill, h: .Hug, gap: 3.0 }) { mut v =>
+            v.text("nav_hdr", "WORKSPACE", sec_st)
+            nav_item(mut v, "nav_ov", "Overlaps & Conflicts", if live_conflicts > 0 { "$live_conflicts ON" } else { "${s.groups.len()}" }, s.tab == .Overlaps, if live_conflicts > 0 { accent_red() } else { accent_amber() }, .SelectTab { tab: .Overlaps })
+            nav_item(mut v, "nav_mods", "Gameplay Mods", "${s.mods.len()}", s.tab == .Mods, accent_green(), .SelectTab { tab: .Mods })
+            nav_item(mut v, "nav_all", "All Toggles", "${s.toggles.len()}", s.tab == .AllToggles, accent_cyan(), .SelectTab { tab: .AllToggles })
+        }
+
+        v.rect("sep3", ui.Box { style: sep_st, w: .Fill, h: .Fixed { pt: 1.0 } })
+
+        // Auto-inferred Categories (counts follow active tab: Overlaps vs All Toggles)
+        v.col("cats", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+            let use_groups = s.tab == .Overlaps
+            v.text("cat_hdr", "CATEGORIES", sec_st)
+            category_item(mut v, "c_all", .All, if use_groups { count_groups_in_category(s, .All) } else { count_toggles_in_category(s, .All) }, s.category == .All)
+            category_item(mut v, "c_dun", .Dungeons, if use_groups { count_groups_in_category(s, .Dungeons) } else { count_toggles_in_category(s, .Dungeons) }, s.category == .Dungeons)
+            category_item(mut v, "c_min", .Mining, if use_groups { count_groups_in_category(s, .Mining) } else { count_toggles_in_category(s, .Mining) }, s.category == .Mining)
+            category_item(mut v, "c_frm", .Farming, if use_groups { count_groups_in_category(s, .Farming) } else { count_toggles_in_category(s, .Farming) }, s.category == .Farming)
+            category_item(mut v, "c_cmb", .Combat, if use_groups { count_groups_in_category(s, .Combat) } else { count_toggles_in_category(s, .Combat) }, s.category == .Combat)
+            category_item(mut v, "c_eco", .Economy, if use_groups { count_groups_in_category(s, .Economy) } else { count_toggles_in_category(s, .Economy) }, s.category == .Economy)
+            category_item(mut v, "c_fsh", .Fishing, if use_groups { count_groups_in_category(s, .Fishing) } else { count_toggles_in_category(s, .Fishing) }, s.category == .Fishing)
+            category_item(mut v, "c_hud", .HudQol, if use_groups { count_groups_in_category(s, .HudQol) } else { count_toggles_in_category(s, .HudQol) }, s.category == .HudQol)
+        }
+
+        if live_conflicts > 0 {
+            v.rect("sep4", ui.Box { style: sep_st, w: .Fill, h: .Fixed { pt: 1.0 } })
+            action_btn(mut v, "auto_res", "Auto-Resolve ($live_conflicts)", false, accent_amber(), .AutoResolveAll)
+        }
+    }
+}
+
+priv fn draw_stat_chip(mut v: ui.View<Msg>, key: str, label: str, value: str, color: ui.Color) {
+    let st = v.style(ui.Style {
+        bg: .Some(ui.Color.from_rgb(0x131a26, 1.0))
+        border_w: 1.0
+        border: .Some(border_subtle())
+        radius: 8.0
+        corners: .Rounded
+        pad: ui.Insets.xy(10.0, 4.5)
+    })
+    let lbl_st = text_style(mut v, 10.0, ui.FACE_MEDIUM, ink_muted())
+    let val_st = text_style(mut v, 11.5, ui.FACE_BOLD, color)
+    v.row(key, ui.Box { style: st, w: .Hug, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+        v.text("l", label, lbl_st)
+        v.text("v", value, val_st)
+    }
+}
+
+priv fn draw_topbar(s: AppState, mut v: ui.View<Msg>) {
+    let bar_st = v.style(ui.Style {
+        bg: .Some(bg_topbar())
+        pad: ui.Insets.xy(20.0, 12.0)
+    })
+    let sep_st = v.style(ui.Style { bg: .Some(border_subtle()) })
+    let title = match s.tab {
+        .Overlaps => "Auto-Detected Overlaps"
+        .Mods => if s.selected_mod >= 0 {
+            s.mods[s.selected_mod.to_u64()].name
+        } else {
+            "Gameplay Mods"
+        }
+        .AllToggles => "All Config Toggles"
+    }
+    let subtitle = if s.live_mode {
+        "${s.active_launcher} · ${s.active_instance_label} · ${s.mods.len()} gameplay mods (${s.excluded_mods.len()} perf/lib skipped)"
+    } else {
+        "Select a discovered instance or paste a Minecraft profile folder."
+    }
+    let title_st = text_style(mut v, 19.0, ui.FACE_BOLD, ink_primary())
+    let sub_st = text_style(mut v, 11.5, ui.FACE_REGULAR, ink_muted())
+    let pending = count_pending_changes(s)
+    let live_conflicts = count_live_conflicts(s)
+
+    v.col("topbar_wrap", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+        v.col("topbar", ui.Box { style: bar_st, w: .Fill, h: .Hug, gap: 10.0 }) { mut v =>
+            v.row("tb_top", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween, gap: 12.0 }) { mut v =>
+                v.col("tb_titles", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }) { mut v =>
+                    v.text("title", title, title_st)
+                    v.text("sub", subtitle, sub_st)
+                }
+                v.row("tb_stats", ui.Box { w: .Hug, h: .Hug, gap: 7.0, align: .Center }) { mut v =>
+                    draw_stat_chip(mut v, "st_tg", "Toggles", "${s.toggles.len()}", accent_cyan())
+                    draw_stat_chip(mut v, "st_cf", "Live ON 2+", "$live_conflicts", if live_conflicts > 0 { accent_red() } else { accent_green() })
+                    draw_stat_chip(mut v, "st_ch", "Pending", "$pending", if pending > 0 { accent_blue() } else { ink_secondary() })
+                }
+            }
+            v.row("tb_controls", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                let field_st = v.style(ui.Style {
+                    bg: .Some(ui.Color.from_rgb(0x141c29, 1.0))
+                    border_w: 1.0
+                    border: .Some(border_subtle())
+                    radius: 8.0
+                    corners: .Rounded
+                    color: .Some(ink_primary())
+                    font: ui.Font.sized(12.0, ui.FACE_REGULAR)
+                    pad: ui.Insets.xy(10.0, 0.0)
+                })
+                v.field(
+                    "search",
+                    "Search any mod, feature, or config key...",
+                    s.search,
+                    ui.FieldSpec { w: .Fill, h: .Fixed { pt: 32.0 }, style: field_st },
+                    { move txt => .SearchChanged { text: txt } },
+                )
+                if pending > 0 {
+                    action_btn(mut v, "preview_btn", "Review & Save ($pending)", true, accent_green(), .TogglePreview)
+                } else {
+                    action_btn(mut v, "preview_btn", "Config Changes", false, accent_blue(), .TogglePreview)
+                }
+            }
+        }
+        v.rect("tb_sep", ui.Box { style: sep_st, w: .Fill, h: .Fixed { pt: 1.0 } })
+    }
+}
+
+priv fn draw_chip(
+    mut v: ui.View<Msg>,
+    key: str,
+    label: str,
+    accent: ui.Color,
+    selected: bool,
+    move msg: Msg,
+) {
+    let bg = if selected { ui.Color.with_alpha(accent, 0.25) } else { bg_chip() }
+    let hov = if selected { ui.Color.with_alpha(accent, 0.34) } else { bg_chip_hover() }
+    let brd = if selected { accent } else { border_subtle() }
+    let fg = if selected { ink_primary() } else { ink_secondary() }
+    let st = v.style(ui.Style {
+        bg: .Some(bg)
+        hover_bg: .Some(hov)
+        border_w: if selected { 1.5 } else { 1.0 }
+        border: .Some(brd)
+        radius: 8.0
+        corners: .Rounded
+        pad: ui.Insets.xy(10.0, 5.0)
+    })
+    let lbl_st = text_style(mut v, 11.5, if selected { ui.FACE_SEMIBOLD } else { ui.FACE_MEDIUM }, fg)
+    let dot_st = v.style(ui.Style {
+        bg: .Some(if selected { accent } else { ui.Color.with_alpha(accent, 0.45) })
+        corners: .Circle
+    })
+    v.row(key, ui.Box { style: st, w: .Hug, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+        v.rect("d", ui.Box { style: dot_st, w: .Fixed { pt: 7.0 }, h: .Fixed { pt: 7.0 } })
+        v.text("l", label, lbl_st)
+    }
+    v.on_click(move msg)
+}
+
+priv fn draw_overlap_card(s: AppState, g_ix: u64, mut v: ui.View<Msg>) {
+    let g = s.groups[g_ix]
+    let mod_ids = group_mod_indices(s, g_ix)
+    let on_count = group_active_mod_count(s, g_ix)
+    let is_conf = on_count >= 2
+    let is_chg = group_has_pending_changes(s, g_ix)
+
+    let brd = if is_conf {
+        ui.Color.with_alpha(accent_red(), 0.65)
+    } else if is_chg {
+        ui.Color.with_alpha(accent_blue(), 0.72)
+    } else {
+        border_subtle()
+    }
+    let card_st = v.style(ui.Style {
+        bg: .Some(if is_conf { ui.Color.from_rgb(0x1d161c, 1.0) } else { bg_card() })
+        border_w: 1.0
+        border: .Some(brd)
+        radius: 10.0
+        corners: .Squircle
+        pad: ui.Insets.xy(14.0, 11.0)
+    })
+    let title_st = text_style(mut v, 13.5, ui.FACE_SEMIBOLD, ink_primary())
+    let meta_st = text_style(mut v, 10.5, ui.FACE_MONO, ink_muted())
+    let use_st = text_style(mut v, 10.5, ui.FACE_SEMIBOLD, ink_muted())
+
+    v.col_at("grp", g_ix, ui.Box { style: card_st, w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+        v.row("hdr", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween, gap: 10.0 }) { mut v =>
+            let gcat_col = ui.Color.from_rgb(category_color_rgb(g.category), 1.0)
+            v.row("l", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                pill_badge(mut v, "cat", category_short(g.category), gcat_col, ui.Color.with_alpha(gcat_col, 0.14), ui.Color.with_alpha(gcat_col, 0.34))
+                v.text("t", g.title, title_st)
+                if is_chg {
+                    pill_badge(mut v, "chg", "UNSAVED", accent_blue(), ui.Color.with_alpha(accent_blue(), 0.16), ui.Color.with_alpha(accent_blue(), 0.45))
+                }
+            }
+            if is_conf {
+                pill_badge(mut v, "cf", "CONFLICT: $on_count MODS ON", accent_red(), ui.Color.with_alpha(accent_red(), 0.18), ui.Color.with_alpha(accent_red(), 0.5))
+            } else {
+                pill_badge(mut v, "ov", "${mod_ids.len()} MODS SHARE THIS", accent_amber(), ui.Color.with_alpha(accent_amber(), 0.12), ui.Color.with_alpha(accent_amber(), 0.34))
+            }
+        }
+
+        // Exclusive mod owner chips
+        v.row("owners", ui.Box { w: .Fill, h: .Hug, gap: 7.0, align: .Center }) { mut v =>
+            v.text("lbl", "ENABLED IN:", use_st)
+            draw_chip(mut v, "off", "Off", accent_red(), on_count == 0, .SetGroupOwner { g_ix, owner: -1 })
+            for ki in 0u64..mod_ids.len() {
+                let mi = mod_ids[ki]
+                let m = s.mods[mi]
+                let is_on = group_mod_is_on(s, g_ix, mi)
+                let lbl = if is_on { "${m.name} ON" } else { m.name }
+                draw_chip(mut v, "m_$ki", lbl, ui.Color.from_rgb(m.accent_rgb, 1.0), is_on, .SetGroupOwner { g_ix, owner: mi.to_i64() })
+            }
+        }
+
+        // Matched config keys preview (up to 6 lines)
+        v.col("keys", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+            let max_show: u64 = if g.toggle_indices.len() > 6 { 6 } else { g.toggle_indices.len() }
+            for ki in 0u64..max_show {
+                let ti = g.toggle_indices[ki]
+                let t = s.toggles[ti]
+                let state_s = if t.cur_val { "ON" } else { "off" }
+                let row_st = text_style(mut v, 10.5, ui.FACE_MONO, if t.cur_val { accent_green() } else { ink_muted() })
+                v.row_at("k", ki, ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween, gap: 10.0 }) { mut v =>
+                    v.text("p", "${s.mods[t.mod_ix].name}  ·  ${t.key_path}", meta_st)
+                    v.text("v", state_s, row_st)
+                }
+                v.on_click(.FlipToggle { ti })
+            }
+            if g.toggle_indices.len() > 6 {
+                let more = g.toggle_indices.len() - 6
+                v.text("more", "... +$more more matching key(s) in this group", meta_st)
+            }
+        }
+    }
+}
+
+priv fn draw_overlaps_view(s: AppState, mut v: ui.View<Msg>) {
+    let info_st = text_style(mut v, 11.5, ui.FACE_MEDIUM, ink_muted())
+    let live_conflicts = count_live_conflicts(s)
+    v.row("ov_controls", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween, gap: 10.0 }) { mut v =>
+        v.row("left_f", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+            draw_chip(mut v, "only_cf", "Live Conflicts Only ($live_conflicts)", accent_red(), s.only_live_conflicts, .ToggleOnlyLiveConflicts)
+            draw_chip(mut v, "all_ov", "All Shared Groups (${s.groups.len()})", accent_amber(), !s.only_live_conflicts, .ToggleOnlyLiveConflicts)
+        }
+        if live_conflicts > 0 {
+            action_btn(mut v, "res_all", "Auto-Resolve All ($live_conflicts)", false, accent_amber(), .AutoResolveAll)
+        }
+    }
+
+    let shown: u64 = 0
+    for gi in 0u64..s.groups.len() {
+        if matches_group(s, gi) {
+            draw_overlap_card(s, gi, mut v)
+            shown += 1
+        }
+    }
+    if shown == 0 {
+        let empty_st = v.style(ui.Style {
+            bg: .Some(bg_card())
+            border_w: 1.0
+            border: .Some(border_subtle())
+            radius: 10.0
+            corners: .Squircle
+            pad: ui.Insets.all(24.0)
+        })
+        v.col("empty", ui.Box { style: empty_st, w: .Fill, h: .Hug, align: .Center, gap: 4.0 }) { mut v =>
+            v.text("t", "No matching overlap groups", text_style(mut v, 13.5, ui.FACE_SEMIBOLD, ink_primary()))
+            v.text("s", "Clear your search or toggle 'All Shared Groups' to inspect every auto-matched feature.", info_st)
+        }
+    }
+}
+
+priv fn draw_toggle_row(s: AppState, ti: u64, mut v: ui.View<Msg>) {
+    let t = s.toggles[ti]
+    let m = s.mods[t.mod_ix]
+    let changed = t.cur_val != t.base_val
+    let mcolor = ui.Color.from_rgb(m.accent_rgb, 1.0)
+    let row_st = v.style(ui.Style {
+        bg: .Some(if t.cur_val { ui.Color.from_rgb(0x162230, 1.0) } else { bg_card() })
+        hover_bg: .Some(bg_card_alt())
+        border_w: 1.0
+        border: .Some(if changed { ui.Color.with_alpha(accent_blue(), 0.72) } else { border_subtle() })
+        radius: 8.0
+        corners: .Rounded
+        pad: ui.Insets.xy(12.0, 8.0)
+    })
+    let lbl_st = text_style(mut v, 12.0, if t.cur_val { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }, if t.cur_val { ink_primary() } else { ink_secondary() })
+    let key_st = text_style(mut v, 10.0, ui.FACE_MONO, ink_muted())
+    let badge_col = if t.cur_val { accent_green() } else { ink_muted() }
+    let badge_lbl = if t.cur_val { "ON" } else { "OFF" }
+
+    v.row_at("tg", ti, ui.Box { style: row_st, w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween, gap: 10.0 }) { mut v =>
+        v.col("l", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+            v.row("top", ui.Box { w: .Fill, h: .Hug, gap: 7.0, align: .Center }) { mut v =>
+                let tcat_col = ui.Color.from_rgb(category_color_rgb(t.category), 1.0)
+                pill_badge(mut v, "cat", category_short(t.category), tcat_col, ui.Color.with_alpha(tcat_col, 0.14), ui.Color.with_alpha(tcat_col, 0.32))
+                pill_badge(mut v, "m", m.name, mcolor, ui.Color.with_alpha(mcolor, 0.14), ui.Color.with_alpha(mcolor, 0.34))
+                v.text("lbl", t.label, lbl_st)
+                if changed {
+                    pill_badge(mut v, "chg", "UNSAVED", accent_blue(), ui.Color.with_alpha(accent_blue(), 0.16), ui.Color.with_alpha(accent_blue(), 0.45))
+                }
+            }
+            v.text("k", "${t.config_path}  ·  ${t.key_path}", key_st)
+        }
+        pill_badge(mut v, "val", badge_lbl, badge_col, ui.Color.with_alpha(badge_col, 0.16), ui.Color.with_alpha(badge_col, 0.4))
+    }
+    v.on_click(.FlipToggle { ti })
+}
+
+priv fn draw_toggles_list(s: AppState, filter_mod: i64, mut v: ui.View<Msg>) {
+    let total_match: u64 = 0
+    for ti in 0u64..s.toggles.len() {
+        if matches_toggle(s, ti, filter_mod) { total_match += 1 }
+    }
+    let info_st = text_style(mut v, 11.5, ui.FACE_MEDIUM, ink_muted())
+    v.row("tg_hdr", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween, gap: 10.0 }) { mut v =>
+        draw_chip(mut v, "only_en", "Enabled Only", accent_green(), s.only_enabled_toggles, .ToggleOnlyEnabled)
+        let cap_note = if total_match > 120 { "Showing first 120 of $total_match (search to narrow)" } else { "$total_match toggle(s)" }
+        v.text("cnt", cap_note, info_st)
+    }
+    let drawn: u64 = 0
+    for ti in 0u64..s.toggles.len() {
+        if drawn >= 120 { break }
+        if matches_toggle(s, ti, filter_mod) {
+            draw_toggle_row(s, ti, mut v)
+            drawn += 1
+        }
+    }
+}
+
+priv fn draw_mods_view(s: AppState, mut v: ui.View<Msg>) {
+    if s.selected_mod >= 0 && s.selected_mod.to_u64() < s.mods.len() {
+        let mi = s.selected_mod.to_u64()
+        let m = s.mods[mi]
+        let hdr_st = v.style(ui.Style {
+            bg: .Some(bg_card())
+            border_w: 1.0
+            border: .Some(ui.Color.with_alpha(ui.Color.from_rgb(m.accent_rgb, 1.0), 0.45))
+            radius: 10.0
+            corners: .Squircle
+            pad: ui.Insets.all(14.0)
+        })
+        v.row("mod_back_hdr", ui.Box { style: hdr_st, w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween, gap: 12.0 }) { mut v =>
+            v.col("info", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+                v.text("nm", "${m.name}  v${m.version}", text_style(mut v, 15.0, ui.FACE_BOLD, ink_primary()))
+                v.text("id", "${m.id}  ·  ${m.jar_name}  ·  ${m.toggle_count} toggles", text_style(mut v, 11.0, ui.FACE_MONO, ink_muted()))
+            }
+            action_btn(mut v, "back", "← All Mods", false, accent_blue(), .InspectMod { mod_ix: -1 })
+        }
+        draw_toggles_list(s, s.selected_mod, mut v)
+        return
+    }
+
+    // Custom instance folder bar
+    let box_st = v.style(ui.Style {
+        bg: .Some(bg_card())
+        border_w: 1.0
+        border: .Some(border_subtle())
+        radius: 10.0
+        corners: .Squircle
+        pad: ui.Insets.all(14.0)
+    })
+    let field_st = v.style(ui.Style {
+        bg: .Some(ui.Color.from_rgb(0x101722, 1.0))
+        border_w: 1.0
+        border: .Some(border_subtle())
+        radius: 7.0
+        corners: .Rounded
+        color: .Some(ink_primary())
+        font: ui.Font.sized(11.5, ui.FACE_MONO)
+        pad: ui.Insets.xy(10.0, 0.0)
+    })
+    v.col("custom_inst", ui.Box { style: box_st, w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
+        v.text("h", "Minecraft Instance Path", text_style(mut v, 12.0, ui.FACE_SEMIBOLD, ink_primary()))
+        v.text("p", "Automatically discovers every JAR in mods/ and every JSON/JSONC config in config/ — zero hardcoded mod list.", text_style(mut v, 11.0, ui.FACE_REGULAR, ink_muted()))
+        v.row("cr", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+            v.field(
+                "inst_path",
+                "/path/to/minecraft/instance",
+                s.instance_path_input,
+                ui.FieldSpec { w: .Fill, h: .Fixed { pt: 32.0 }, style: field_st },
+                { move txt => .InstancePathChanged { text: txt } },
+            )
+            action_btn(mut v, "load_inst", "Scan Folder", true, accent_blue(), .LoadCustomInstance)
+        }
+    }
+
+    let cfg_count = count_configurable_mods(s)
+    let excl_count = s.excluded_mods.len()
+    v.row("mod_filters", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+        draw_chip(mut v, "mf_all", "Gameplay Mods (${s.mods.len()})", accent_blue(), !s.only_configurable_mods, .ToggleOnlyConfigurable)
+        draw_chip(mut v, "mf_cfg", "With Parsed Toggles ($cfg_count)", accent_green(), s.only_configurable_mods, .ToggleOnlyConfigurable)
+        if excl_count > 0 {
+            draw_chip(mut v, "mf_ex", "Skipped Perf/Lib ($excl_count)", ink_muted(), s.show_excluded, .ToggleShowExcluded)
+        }
+    }
+
+    if s.show_excluded && excl_count > 0 {
+        let ex_st = v.style(ui.Style {
+            bg: .Some(ui.Color.from_rgb(0x111722, 1.0))
+            border_w: 1.0
+            border: .Some(border_subtle())
+            radius: 9.0
+            corners: .Rounded
+            pad: ui.Insets.all(12.0)
+        })
+        let joined = std.text.join(s.excluded_mods, ", ")
+        v.col("ex_box", ui.Box { style: ex_st, w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
+            v.text("ex_h", "Automatically excluded (rendering, FPS, mixin, and library mods):", text_style(mut v, 11.0, ui.FACE_SEMIBOLD, ink_secondary()))
+            v.text("ex_list", joined, text_style(mut v, 10.5, ui.FACE_REGULAR, ink_muted()))
+        }
+    }
+
+    for i in 0u64..s.mods.len() {
+        if !matches_mod(s, i) { continue }
+        let m = s.mods[i]
+        let accent = ui.Color.from_rgb(m.accent_rgb, 1.0)
+        let card_st = v.style(ui.Style {
+            bg: .Some(bg_card())
+            hover_bg: .Some(bg_card_alt())
+            border_w: 1.0
+            border: .Some(if m.toggle_count > 0 { ui.Color.with_alpha(accent, 0.35) } else { border_subtle() })
+            radius: 9.0
+            corners: .Squircle
+            pad: ui.Insets.xy(13.0, 10.0)
+        })
+        let cfg_text = if m.config_files.is_empty() { "no json/jsonc config found" } else { m.config_files[0] }
+        v.col_at("mod", i, ui.Box { style: card_st, w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
+            v.row("hdr", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween, gap: 10.0 }) { mut v =>
+                v.row("l", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                    pill_badge(mut v, "idb", m.id, accent, ui.Color.with_alpha(accent, 0.14), ui.Color.with_alpha(accent, 0.34))
+                    v.text("nm", m.name, text_style(mut v, 13.0, ui.FACE_SEMIBOLD, ink_primary()))
+                    v.text("ver", "v${m.version}", text_style(mut v, 10.5, ui.FACE_MONO, ink_muted()))
+                }
+                if m.toggle_count > 0 {
+                    action_btn(mut v, "open_t", "${m.toggle_count} Toggles →", false, accent, .InspectMod { mod_ix: i.to_i64() })
+                } else {
+                    pill_badge(mut v, "nocfg", "NO JSON TOGGLES", ink_muted(), bg_chip(), border_subtle())
+                }
+            }
+            if !m.description.is_empty() {
+                v.text("desc", m.description, text_style(mut v, 11.0, ui.FACE_REGULAR, ink_secondary()))
+            }
+            v.row("meta", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween, gap: 10.0 }) { mut v =>
+                v.text("jar", m.jar_name, text_style(mut v, 10.5, ui.FACE_MONO, ink_muted()))
+                v.text("cfg", cfg_text, text_style(mut v, 10.5, ui.FACE_MONO, if m.config_files.is_empty() { ink_muted() } else { ui.Color.from_rgb(0x7dd3fc, 1.0) }))
+            }
+        }
+        if m.toggle_count > 0 {
+            v.on_click(.InspectMod { mod_ix: i.to_i64() })
+        }
+    }
+}
+
+priv fn draw_statusbar(s: AppState, mut v: ui.View<Msg>) {
+    let bar_st = v.style(ui.Style { bg: .Some(bg_topbar()), pad: ui.Insets.xy(20.0, 8.0) })
+    let sep_st = v.style(ui.Style { bg: .Some(border_subtle()) })
+    let pending = count_pending_changes(s)
+    v.col("status_wrap", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+        v.rect("st_sep", ui.Box { style: sep_st, w: .Fill, h: .Fixed { pt: 1.0 } })
+        v.row("statusbar", ui.Box { style: bar_st, w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween, gap: 10.0 }) { mut v =>
+            v.text("msg", s.status_text, text_style(mut v, 11.5, ui.FACE_REGULAR, ink_secondary()))
+            if pending > 0 {
+                v.row("st_acts", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                    action_btn(mut v, "st_reset", "Revert", false, accent_red(), .ResetAll)
+                    action_btn(mut v, "st_apply", "Review & Save ($pending)", true, accent_green(), .TogglePreview)
+                }
+            }
+        }
+    }
+}
+
+priv fn draw_preview_modal(s: AppState, mut v: ui.View<Msg>) {
+    let changes = build_config_changes(s)
+    let backdrop_st = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x05080d, 0.80)), overlay: true, blocks_input: true })
+    let card_st = v.style(ui.Style {
+        bg: .Some(ui.Color.from_rgb(0x131a26, 1.0))
+        border_w: 1.0
+        border: .Some(border_strong())
+        radius: 14.0
+        corners: .Squircle
+        pad: ui.Insets.all(20.0)
+        shadow_blur: 32.0
+        shadow_dy: 10.0
+        shadow_alpha: 0.55
+    })
+    v.col("preview_overlay", ui.Box { style: backdrop_st, w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+        v.col("modal", ui.Box { style: card_st, w: .Fixed { pt: 700.0 }, h: .Hug, max_h: 580.0, gap: 14.0 }) { mut v =>
+            v.row("mh", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween }) { mut v =>
+                v.col("mt", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+                    v.text("h", "Save Real Config Changes", text_style(mut v, 17.0, ui.FACE_BOLD, ink_primary()))
+                    v.text("p", "Creates a one-time .skymodhub.bak backup per file, patches booleans in-place (keeps JSONC comments), and writes atomically.", text_style(mut v, 12.0, ui.FACE_REGULAR, ink_secondary()))
+                }
+                action_btn(mut v, "close_x", "Close", false, ink_muted(), .ClosePreview)
+            }
+            if changes.is_empty() {
+                v.text("no_chg", "Everything matches disk — no pending changes.", text_style(mut v, 12.5, ui.FACE_MEDIUM, ink_secondary()))
+            } else {
+                v.scroll("chg_scroll", ui.Box { w: .Fill, h: .Hug, max_h: 350.0, gap: 6.0 }) { mut v =>
+                    for i in 0u64..changes.len() {
+                        let ch = changes[i]
+                        let row_st = v.style(ui.Style {
+                            bg: .Some(ui.Color.from_rgb(0x182130, 1.0))
+                            border_w: 1.0
+                            border: .Some(border_subtle())
+                            radius: 7.0
+                            corners: .Rounded
+                            pad: ui.Insets.xy(12.0, 7.0)
+                        })
+                        let val_color = if ch.enabled { accent_green() } else { accent_red() }
+                        let val_lbl = if ch.enabled { "-> true" } else { "-> false" }
+                        v.row_at("ch", i, ui.Box { style: row_st, w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween, gap: 10.0 }) { mut v =>
+                            v.col("l", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }) { mut v =>
+                                v.text("p", "${ch.mod_name}  ·  ${ch.config_path}", text_style(mut v, 10.5, ui.FACE_MONO, ink_muted()))
+                                v.text("k", ch.key_path, text_style(mut v, 11.0, ui.FACE_MONO, ink_primary()))
+                            }
+                            pill_badge(mut v, "v", val_lbl, val_color, ui.Color.with_alpha(val_color, 0.14), ui.Color.with_alpha(val_color, 0.35))
+                        }
+                    }
+                }
+            }
+            v.row("mf_btns", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .End, gap: 8.0 }) { mut v =>
+                if !changes.is_empty() {
+                    action_btn(mut v, "rev_btn", "Revert All", false, accent_red(), .ResetAll)
+                    action_btn(mut v, "apply_btn", "Write to Disk (${changes.len()})", true, accent_green(), .ApplyReal)
+                } else {
+                    action_btn(mut v, "ok_btn", "Done", true, accent_blue(), .ClosePreview)
+                }
+            }
+        }
+    }
+}
+
+pub fn draw(s: AppState, mut v: ui.View<Msg>) {
+    let root_st = v.style(ui.Style { bg: .Some(bg_app()) })
+    let vsep_st = v.style(ui.Style { bg: .Some(border_subtle()) })
+    let content_pad = ui.Insets.xy(20.0, 14.0)
+
+    v.stack("root", ui.Box { style: root_st, w: .Fill, h: .Fill }) { mut v =>
+        v.row("shell", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            draw_sidebar(s, mut v)
+            v.rect("vsep", ui.Box { style: vsep_st, w: .Fixed { pt: 1.0 }, h: .Fill })
+            v.col("main", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                draw_topbar(s, mut v)
+                v.scroll("body_scroll", ui.Box { w: .Fill, h: .Fill, pad: content_pad, gap: 10.0 }) { mut v =>
+                    match s.tab {
+                        .Overlaps => draw_overlaps_view(s, mut v)
+                        .Mods => draw_mods_view(s, mut v)
+                        .AllToggles => draw_toggles_list(s, -1, mut v)
+                    }
+                }
+                draw_statusbar(s, mut v)
+            }
+        }
+        if s.show_preview {
+            draw_preview_modal(s, mut v)
+        }
+    }
+}
+
+priv fn on_event(
+    mut s: AppState,
+    move msg: Msg,
+    mut _cmds: ui.Cmds<Msg>,
+) needs { std.sys.Env, std.sys.Fs } {
+    match move msg {
+        .SelectTab { tab } => {
+            s.tab = tab
+            if tab != .Mods { s.selected_mod = -1 }
+        }
+        .SelectCategory { cat } => {
+            s.category = cat
+            if s.tab == .Mods && s.selected_mod < 0 {
+                s.tab = .AllToggles
+            }
+        }
+        .SearchChanged { text } => { s.search = move text }
+        .InstancePathChanged { text } => { s.instance_path_input = move text }
+        .LoadCustomInstance => {
+            let p = s.instance_path_input.clone()
+            load_instance_into_state(mut s, p, "Custom Folder", "Custom")
+        }
+        .SelectInstance { ix } => {
+            if ix < s.instances.len() {
+                let p = s.instances[ix].path.clone()
+                let l = s.instances[ix].label.clone()
+                let ln = s.instances[ix].launcher.clone()
+                load_instance_into_state(mut s, p, l, ln)
+            }
+        }
+        .RescanInstances => {
+            let found = discover_instances()
+            let cur = s.active_instance_path.clone()
+            let cur_lbl = s.active_instance_label.clone()
+            let cur_ln = s.active_launcher.clone()
+            s.instances = move found
+            if !cur.is_empty() {
+                load_instance_into_state(mut s, cur, cur_lbl, cur_ln)
+            }
+        }
+        .InspectMod { mod_ix } => { s.selected_mod = mod_ix }
+        .ToggleOnlyLiveConflicts => { s.only_live_conflicts = !s.only_live_conflicts }
+        .ToggleOnlyConfigurable => { s.only_configurable_mods = !s.only_configurable_mods }
+        .ToggleOnlyEnabled => { s.only_enabled_toggles = !s.only_enabled_toggles }
+        .ToggleShowExcluded => { s.show_excluded = !s.show_excluded }
+        .SetGroupOwner { g_ix, owner } => { set_group_owner(mut s, g_ix, owner) }
+        .FlipToggle { ti } => { flip_toggle(mut s, ti) }
+        .AutoResolveAll => { auto_resolve_all_conflicts(mut s) }
+        .TogglePreview => { s.show_preview = !s.show_preview }
+        .ClosePreview => { s.show_preview = false }
+        .ResetAll => { reset_changes(mut s) }
+        .ApplyReal => { apply_real_configs(mut s) }
+    }
+}
+
+pub fn main() -> u8 {
+    provide { ui.WindowHost, std.sys.Host } {
+        let state = init_live_state()
+        ui.app.run(
+            "SkyModHub — Zero-Config Mod Manager",
+            1280.0,
+            820.0,
+            move state,
+            draw,
+            { mut s, move msg, mut cmds => on_event(mut s, move msg, mut cmds) },
+        )
+    }
+}

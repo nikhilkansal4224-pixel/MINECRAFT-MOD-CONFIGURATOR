@@ -1,0 +1,704 @@
+namespace skymodhub
+
+/// Checks if `dir` exists and contains a `mods` subdirectory.
+priv fn has_mods_dir(dir: str) -> bool needs { std.sys.Fs } {
+    let mods_path = std.path.join(dir, "mods")
+    std.sys.Fs.exists(mods_path) catch { std.sys.IoError { .. } => false }
+}
+
+/// Appends every valid instance subdirectory directly inside `base_dir` (deduplicated by path).
+priv fn scan_launcher_dir(
+    base_dir: str,
+    launcher: str,
+    mc_sub: str,
+    mut out: Vec<InstanceInfo>,
+) needs { std.sys.Fs } {
+    let entries = std.sys.Fs.list(base_dir) catch { std.sys.IoError { .. } => return }
+    for e in entries {
+        if e.kind != .Dir { continue }
+        let full = std.path.join(base_dir, e.name)
+        let target = if mc_sub.is_empty() { full.clone() } else { std.path.join(full, mc_sub) }
+        if !has_mods_dir(target) { continue }
+        let dup = for existing in out {
+            if existing.path == target { break true }
+        } else {
+            false
+        }
+        if !dup {
+            out.push(InstanceInfo {
+                label: e.name.clone()
+                launcher: launcher.clone()
+                path: move target
+            })
+        }
+    }
+}
+
+priv fn push_instance_if_exists(
+    path: str,
+    label: str,
+    launcher: str,
+    mut out: Vec<InstanceInfo>,
+) needs { std.sys.Fs } {
+    if !has_mods_dir(path) { return }
+    let dup = for existing in out {
+        if existing.path == path { break true }
+    } else {
+        false
+    }
+    if !dup {
+        out.push(InstanceInfo {
+            label: label.clone()
+            launcher: launcher.clone()
+            path: path.clone()
+        })
+    }
+}
+
+/// Auto-discovers real Minecraft launcher instances across macOS, Linux (native & Flatpak), and Windows.
+pub fn discover_instances() -> Vec<InstanceInfo> needs { std.sys.Env, std.sys.Fs } {
+    let out: Vec<InstanceInfo> = []
+
+    // macOS & Linux (`$HOME`)
+    if std.sys.Env.var("HOME") is .Some(home) {
+        // macOS standard paths
+        let app_sup = std.path.join(home, "Library/Application Support")
+        scan_launcher_dir(std.path.join(app_sup, "ModrinthApp/profiles"), "Modrinth", "", mut out)
+        scan_launcher_dir(std.path.join(app_sup, "PrismLauncher/instances"), "Prism", "minecraft", mut out)
+        scan_launcher_dir(std.path.join(app_sup, "PrismLauncher/instances"), "Prism", ".minecraft", mut out)
+        scan_launcher_dir(std.path.join(app_sup, "MultiMC/instances"), "MultiMC", "minecraft", mut out)
+        scan_launcher_dir(std.path.join(app_sup, "ATLauncher/instances"), "ATLauncher", "", mut out)
+        push_instance_if_exists(std.path.join(app_sup, "minecraft"), "Vanilla (.minecraft)", "Vanilla", mut out)
+
+        // Linux XDG & native paths
+        let xdg_data = std.sys.Env.var("XDG_DATA_HOME") ?? std.path.join(home, ".local/share")
+        scan_launcher_dir(std.path.join(xdg_data, "ModrinthApp/profiles"), "Modrinth", "", mut out)
+        scan_launcher_dir(std.path.join(xdg_data, "PrismLauncher/instances"), "Prism", "minecraft", mut out)
+        scan_launcher_dir(std.path.join(xdg_data, "PrismLauncher/instances"), "Prism", ".minecraft", mut out)
+        scan_launcher_dir(std.path.join(xdg_data, "multimc/instances"), "MultiMC", "minecraft", mut out)
+        scan_launcher_dir(std.path.join(xdg_data, "ATLauncher/instances"), "ATLauncher", "", mut out)
+        push_instance_if_exists(std.path.join(home, ".minecraft"), "Vanilla (.minecraft)", "Vanilla", mut out)
+
+        // Linux Flatpak paths
+        scan_launcher_dir(std.path.join(home, ".var/app/com.modrinth.ModrinthApp/data/ModrinthApp/profiles"), "Modrinth (Flatpak)", "", mut out)
+        scan_launcher_dir(std.path.join(home, ".var/app/org.prismlauncher.PrismLauncher/data/PrismLauncher/instances"), "Prism (Flatpak)", "minecraft", mut out)
+        scan_launcher_dir(std.path.join(home, ".var/app/org.prismlauncher.PrismLauncher/data/PrismLauncher/instances"), "Prism (Flatpak)", ".minecraft", mut out)
+
+        // Lunar Client (macOS & Linux)
+        scan_launcher_dir(std.path.join(home, ".lunarclient/profiles"), "Lunar", "", mut out)
+    }
+
+    // Windows (`%APPDATA%` & `%USERPROFILE%`)
+    if std.sys.Env.var("APPDATA") is .Some(appdata) {
+        scan_launcher_dir(std.path.join(appdata, "ModrinthApp/profiles"), "Modrinth", "", mut out)
+        scan_launcher_dir(std.path.join(appdata, "PrismLauncher/instances"), "Prism", "minecraft", mut out)
+        scan_launcher_dir(std.path.join(appdata, "PrismLauncher/instances"), "Prism", ".minecraft", mut out)
+        scan_launcher_dir(std.path.join(appdata, "MultiMC/instances"), "MultiMC", "minecraft", mut out)
+        scan_launcher_dir(std.path.join(appdata, "ATLauncher/instances"), "ATLauncher", "", mut out)
+        push_instance_if_exists(std.path.join(appdata, ".minecraft"), "Vanilla (.minecraft)", "Vanilla", mut out)
+    }
+    if std.sys.Env.var("USERPROFILE") is .Some(userprof) {
+        scan_launcher_dir(std.path.join(userprof, ".lunarclient/profiles"), "Lunar", "", mut out)
+    }
+
+    out
+}
+
+/// Strips newlines and trims a mod description to a compact preview line.
+priv fn clean_description(raw: str) -> str {
+    let s = raw.replace("\r", " ").replace("\n", " ").trim()
+    if s.len() > 140 {
+        let cut = s.floor_char_boundary(137)
+        let prefix: view str = s[0..cut]
+        "${prefix}..."
+    } else {
+        s
+    }
+}
+
+/// Returns true when a mod is a rendering, FPS/performance, mixin, crash, or library mod
+/// rather than a gameplay/Skyblock feature mod. Works generically on metadata (`fabric.mod.json`
+/// `badges: ["library"]`, descriptions, naming patterns, and common engine/loader IDs).
+pub fn is_non_gameplay_mod(entry: ModEntry, raw_meta: str) -> bool {
+    let lid = std.text.ascii_lower_str(entry.id)
+    let ln = std.text.ascii_lower_str(entry.name)
+    let ld = std.text.ascii_lower_str(entry.description)
+    let lmeta = std.text.ascii_lower_str(raw_meta)
+
+    // Generic library / API / addon-framework detection from fabric.mod.json
+    if lmeta.contains("\"badges\"") && lmeta.contains("\"library\"") {
+        return true
+    }
+    if lid.starts_with("fabric-") || lid.starts_with("sodium") ||
+       lid.ends_with("-api") || lid.ends_with("_api") ||
+       lid.ends_with("-lib") || lid.ends_with("_lib") {
+        return true
+    }
+
+    // Common rendering, performance, JVM, mixin, loader, and config-framework mods
+    if lid == "lithium" || lid == "iris" || lid == "ferritecore" || lid == "modernfix" ||
+       lid == "immediatelyfast" || lid == "entityculling" || lid == "moreculling" ||
+       lid == "gnetum" || lid == "asyncparticles" || lid == "asynclogger" ||
+       lid == "ixeris" || lid == "debugify" || lid == "bobby" || lid == "obe" ||
+       lid == "fastserverpings" || lid == "packetfixer" || lid == "forcecloseworldloadingscreen" ||
+       lid == "forcecloseloadingscreen" || lid == "languagereload" || lid == "language-reload" ||
+       lid == "netprodis" || lid == "modmenu" || lid == "zoomify" || lid == "controlling" ||
+       lid == "skinlayers3d" || lid == "authme" || lid == "crash_assistant" ||
+       lid == "nochatreports" || lid == "nochatrestrictions" || lid == "stfu" ||
+       lid == "enhancedsoundcontrol" || lid == "rpc" || lid == "cwb" ||
+       lid == "cloth-config" || lid == "yet_another_config_lib_v3" || lid == "owo" ||
+       lid == "owo-lib" || lid == "placeholder-api" || lid == "searchables" ||
+       lid == "uilib" || lid == "packcore" || lid == "skyblockapi" ||
+       lid == "meowdding-lib" || lid == "catharsis" || lid == "rrv" ||
+       lid == "reliable-recipe-viewer" || lid == "midnightlib" || lid == "scaleme" {
+        return true
+    }
+
+    // Generic description / name heuristics for brand-new optimization or library mods
+    if ln.contains("sodium") || ln.contains("lithium") || ln.contains("culling") ||
+       ln.contains("ferrite") || ln.contains("modernfix") || ln.contains("immediatelyfast") ||
+       ln.contains("shader") || ln.contains("mixin") || ln.contains("library") ||
+       ln.contains("optimized block") || ln.contains("force close") || ln.contains("borderless") {
+        return true
+    }
+    if ld.contains("rendering engine") || ld.contains("render engine") ||
+       ld.contains("frame rate") || ld.contains("memory usage") ||
+       ld.contains("chunk culling") || ld.contains("entity culling") ||
+       ld.contains("occlusion culling") || ld.contains("shader pack") ||
+       ld.contains("bug fixes") || ld.contains("crash report") ||
+       ld.contains("config library") || ld.contains("configuration library") ||
+       ld.contains("kotlin language") || ld.contains("loading screen") ||
+       ld.contains("borderless fullscreen") || ld.contains("optimizes ") {
+        return true
+    }
+    false
+}
+
+/// Normalizes a mod ID or filename for generic config matching (lowercase alphanumerics only).
+priv fn strip_alnum_lower(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    for i in 0u64..s.len() {
+        let b = s.byte(i)
+        if b >= 'A' && b <= 'Z' {
+            out.push_byte(b + 32u8)
+        } else if (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') {
+            out.push_byte(b)
+        }
+    }
+    let res = try out.to_str()
+    match move res {
+        .Ok(v) => move v
+        .Err(_e) => ""
+    }
+}
+
+priv fn is_json_config_filename(name: str) -> bool {
+    let low = std.text.ascii_lower_str(name)
+    if low.ends_with(".bak") || low.ends_with(".backup") || low.ends_with(".old") {
+        return false
+    }
+    if low.contains("cache") || low.contains("firstinstall") || low.contains("hud_position") ||
+       low.contains("overlaycoords") || low.contains("slot_lock") || low.contains("fingerprint") ||
+       low.contains("excluded") || low == "data.json" {
+        return false
+    }
+    low.ends_with(".json") || low.ends_with(".jsonc")
+}
+
+/// Generic heuristic that matches a mod ID against entries actually present inside `config/`.
+/// Works automatically for ANY newly added mod without hardcoding filenames!
+priv fn find_config_files_for_mod(
+    cfg_dir: str,
+    cfg_entries: [std.sys.DirEntry],
+    mod_id: str,
+) -> Vec<str> needs { std.sys.Fs } {
+    let found: Vec<str> = []
+    let norm_id = strip_alnum_lower(mod_id)
+    if norm_id.len() < 3 { return found }
+
+    for e in cfg_entries {
+        let norm_entry = strip_alnum_lower(e.name)
+        if e.kind == .File && is_json_config_filename(e.name) {
+            // Strip extension before matching
+            let stem = e.name.replace(".jsonc", "").replace(".json5", "").replace(".json", "")
+            let norm_stem = strip_alnum_lower(stem)
+            let exact = norm_stem == norm_id
+            let prefixed = norm_stem == "${norm_id}options" ||
+                           norm_stem == "${norm_id}config" ||
+                           norm_stem == "${norm_id}settings" ||
+                           norm_stem == "${norm_id}data"
+            if exact || prefixed {
+                found.push("config/${e.name}")
+            }
+        } else if e.kind == .Dir && norm_entry == norm_id {
+            let sub_dir = std.path.join(cfg_dir, e.name)
+            let sub_entries = std.sys.Fs.list(sub_dir) catch { std.sys.IoError { .. } => continue }
+            for se in sub_entries {
+                if se.kind == .File && is_json_config_filename(se.name) {
+                    found.push("config/${e.name}/${se.name}")
+                }
+            }
+        }
+    }
+    found
+}
+
+/// Extracts metadata and raw `fabric.mod.json` text from ANY `.jar` file in a single ZIP read.
+priv fn read_mod_entry(
+    jar_path: str,
+    jar_name: str,
+    cfg_dir: str,
+    cfg_entries: [std.sys.DirEntry],
+) -> (ModEntry, str) needs { std.sys.Fs } {
+    let fallback_stem = jar_name.replace(".jar", "")
+    let raw_jar = std.sys.Fs.read(jar_path) catch { std.sys.IoError { .. } =>
+        return (ModEntry {
+            id: fallback_stem.clone()
+            name: fallback_stem.clone()
+            version: "jar"
+            description: "Could not read archive bytes."
+            jar_name: jar_name.clone()
+            config_files: []
+            toggle_count: 0
+            any_on: false
+            accent_rgb: mod_accent_rgb(fallback_stem)
+        }, "")
+    }
+    let arc_res = try zip.Archive.from_bytes(raw_jar.view_of())
+    let arc = match move arc_res {
+        .Ok(a) => move a
+        .Err(_e) => return (ModEntry {
+            id: fallback_stem.clone()
+            name: fallback_stem.clone()
+            version: "jar"
+            description: "Unreadable or non-ZIP JAR archive."
+            jar_name: jar_name.clone()
+            config_files: []
+            toggle_count: 0
+            any_on: false
+            accent_rgb: mod_accent_rgb(fallback_stem)
+        }, "")
+    }
+    if arc.find("fabric.mod.json").is_none() {
+        return (ModEntry {
+            id: fallback_stem.clone()
+            name: fallback_stem.clone()
+            version: "jar"
+            description: "Non-Fabric JAR archive."
+            jar_name: jar_name.clone()
+            config_files: []
+            toggle_count: 0
+            any_on: false
+            accent_rgb: mod_accent_rgb(fallback_stem)
+        }, "")
+    }
+    let meta_res = try arc.bytes("fabric.mod.json", zip.Options.default())
+    let meta_bytes = match move meta_res {
+        .Ok(b) => move b
+        .Err(_e) => return (ModEntry {
+            id: fallback_stem.clone()
+            name: fallback_stem.clone()
+            version: "jar"
+            description: "Could not inflate fabric.mod.json."
+            jar_name: jar_name.clone()
+            config_files: []
+            toggle_count: 0
+            any_on: false
+            accent_rgb: mod_accent_rgb(fallback_stem)
+        }, "")
+    }
+
+    let c = std.json.Cursor.new(meta_bytes.view_of())
+    let id = (c.opt_str("id") catch { std.json.Bad { .. } => .None }) ?? fallback_stem.clone()
+    let ver = (c.opt_str("version") catch { std.json.Bad { .. } => .None }) ?? "unknown"
+    let raw_name = (c.opt_str("name") catch { std.json.Bad { .. } => .None }) ?? id.clone()
+    let name = if raw_name.trim().is_empty() { id.clone() } else { move raw_name }
+    let raw_desc = (c.opt_str("description") catch { std.json.Bad { .. } => .None }) ?? ""
+    let desc = clean_description(raw_desc)
+    let cfgs = find_config_files_for_mod(cfg_dir, cfg_entries, id)
+    let rgb = mod_accent_rgb(id)
+    let meta_text = std.bytes.to_str(meta_bytes.view_of()) ?? ""
+
+    (ModEntry {
+        id: move id
+        name: move name
+        version: move ver
+        description: move desc
+        jar_name: jar_name.clone()
+        config_files: move cfgs
+        toggle_count: 0
+        any_on: false
+        accent_rgb: rgb
+    }, move meta_text)
+}
+
+priv fn sort_mods(mut list: Vec<ModEntry>) {
+    let n = list.len()
+    if n < 2 { return }
+    for i in 0u64..n {
+        let best = i
+        for j in (i + 1)..n {
+            // Sort configurable mods first, then alphabetical
+            let ci: u64 = if list[best].toggle_count > 0 { 0 } else { 1 }
+            let cj: u64 = if list[j].toggle_count > 0 { 0 } else { 1 }
+            let swap = if cj < ci {
+                true
+            } else if cj == ci {
+                std.text.ascii_lower_str(list[j].name) < std.text.ascii_lower_str(list[best].name)
+            } else {
+                false
+            }
+            if swap { best = j }
+        }
+        if best != i {
+            let tmp = list[i].clone()
+            list[i] = list[best].clone()
+            list[best] = move tmp
+        }
+    }
+}
+
+/// Automatically discovers cross-mod overlap groups from `toggles` with zero hardcoding!
+pub fn build_overlap_groups(mods: [ModEntry], toggles: [ToggleEntry]) -> Vec<OverlapGroup> {
+    let buckets: Map<str, u64> = Map.new()
+    let raw_groups: Vec<OverlapGroup> = []
+
+    for ti in 0u64..toggles.len() {
+        let sig = toggles[ti].sig
+        if sig.is_empty() { continue }
+        match buckets.get_cloned(sig) {
+            .Some(gi) => {
+                raw_groups[gi].toggle_indices.push(ti)
+            }
+            .None => {
+                let (_s, title) = canonical_feature_sig(toggles[ti].key_path)
+                let idx = raw_groups.len()
+                raw_groups.push(OverlapGroup {
+                    sig: sig.clone()
+                    title: if title.is_empty() { sig.clone() } else { move title }
+                    category: toggles[ti].category
+                    toggle_indices: [ti]
+                })
+                buckets.insert(sig.clone(), idx)
+            }
+        }
+    }
+
+    // Keep only groups spanned by 2+ DISTINCT mods!
+    let out: Vec<OverlapGroup> = []
+    for gi in 0u64..raw_groups.len() {
+        let g = raw_groups[gi]
+        let first_mod = toggles[g.toggle_indices[0]].mod_ix
+        let multi = for ti in g.toggle_indices {
+            if toggles[ti].mod_ix != first_mod {
+                break true
+            }
+        } else {
+            false
+        }
+        if multi && g.toggle_indices.len() <= 24 {
+            out.push(g.clone())
+        }
+    }
+
+    // Sort: live conflicts (2+ mods currently ON) first, then alphabetical
+    let n = out.len()
+    for i in 0u64..n {
+        let best = i
+        let best_on = count_group_on_mods(out[best], toggles)
+        for j in (i + 1)..n {
+            let j_on = count_group_on_mods(out[j], toggles)
+            let b_conf: u64 = if best_on >= 2 { 0 } else { 1 }
+            let j_conf: u64 = if j_on >= 2 { 0 } else { 1 }
+            let swap = if j_conf < b_conf {
+                true
+            } else if j_conf == b_conf {
+                if j_on != best_on {
+                    j_on > best_on
+                } else {
+                    std.text.ascii_lower_str(out[j].title) < std.text.ascii_lower_str(out[best].title)
+                }
+            } else {
+                false
+            }
+            if swap {
+                best = j
+                best_on = j_on
+            }
+        }
+        if best != i {
+            let tmp = out[i].clone()
+            out[i] = out[best].clone()
+            out[best] = move tmp
+        }
+    }
+    let _ = mods
+    out
+}
+
+priv fn count_group_on_mods(g: OverlapGroup, toggles: [ToggleEntry]) -> u64 {
+    let seen: Vec<u64> = []
+    for ti in g.toggle_indices {
+        let t = toggles[ti]
+        if !t.cur_val { continue }
+        let dup = false
+        for m in seen {
+            if m == t.mod_ix { dup = true }
+        }
+        if !dup { seen.push(t.mod_ix) }
+    }
+    seen.len()
+}
+
+/// Scans ANY Minecraft instance directory dynamically — zero hardcoded mod list!
+pub fn load_instance_into_state(
+    mut s: AppState,
+    inst_path: str,
+    inst_label: str,
+    launcher: str,
+) needs { std.sys.Fs } {
+    let clean_path = inst_path.trim()
+    let mods_dir = std.path.join(clean_path, "mods")
+    let cfg_dir = std.path.join(clean_path, "config")
+    if !(std.sys.Fs.exists(mods_dir) catch { std.sys.IoError { .. } => false }) {
+        s.status_text = "No 'mods/' folder found at: $clean_path"
+        return
+    }
+
+    let jar_entries = std.sys.Fs.list(mods_dir) catch { std.sys.IoError { .. } => [] }
+    let cfg_entries = std.sys.Fs.list(cfg_dir) catch { std.sys.IoError { .. } => [] }
+
+    // 1. Discover ALL JARs in mods/, filtering out rendering/perf/library/utility mods
+    let mods: Vec<ModEntry> = []
+    let excluded: Vec<str> = []
+    let total_jars: u64 = 0
+    for e in jar_entries {
+        if e.kind != .File || !e.name.ends_with(".jar") { continue }
+        total_jars += 1
+        let jar_path = std.path.join(mods_dir, e.name)
+        let (entry, raw_meta) = read_mod_entry(jar_path, e.name, cfg_dir, cfg_entries.view_of())
+        if is_non_gameplay_mod(entry, raw_meta) {
+            excluded.push(entry.name.clone())
+        } else {
+            mods.push(move entry)
+        }
+    }
+
+    // 2. Automatically extract EVERY real boolean toggle from every discovered config file
+    let toggles: Vec<ToggleEntry> = []
+    for mi in 0u64..mods.len() {
+        let mod_toggles: u64 = 0
+        let mod_any_on = false
+        for ci in 0u64..mods[mi].config_files.len() {
+            let rel = mods[mi].config_files[ci].clone()
+            let full = std.path.join(clean_path, rel)
+            let raw_res = try std.sys.Fs.read(full)
+            let raw_bytes = match move raw_res {
+                .Ok(b) => move b
+                .Err(_e) => continue
+            }
+            // Skip unusually huge non-config JSON blobs (> 2 MiB)
+            if raw_bytes.len() > 2_097_152 { continue }
+            let extracted = extract_all_bools(raw_bytes.view_of(), 4, 2500)
+            for rb in extracted {
+                let lbl = humanize_key_path(rb.key_path)
+                let (sig, _title) = canonical_feature_sig(rb.key_path)
+                let cat = infer_category(rb.key_path, lbl, mods[mi].id)
+                if rb.value { mod_any_on = true }
+                toggles.push(ToggleEntry {
+                    mod_ix: mi
+                    config_path: rel.clone()
+                    key_path: rb.key_path.clone()
+                    label: move lbl
+                    sig: move sig
+                    category: cat
+                    base_val: rb.value
+                    cur_val: rb.value
+                })
+                mod_toggles += 1
+            }
+        }
+        mods[mi].toggle_count = mod_toggles
+        mods[mi].any_on = mod_any_on
+    }
+
+    // 3. Re-sort mods (configurable first, alphabetical) and remap toggle mod_ix cleanly
+    let old_ids: Vec<str> = []
+    for i in 0u64..mods.len() { old_ids.push(mods[i].id.clone()) }
+    sort_mods(mut mods)
+    let id_to_new: Map<str, u64> = Map.new()
+    for i in 0u64..mods.len() { id_to_new.insert(mods[i].id.clone(), i) }
+    for ti in 0u64..toggles.len() {
+        let oid = old_ids[toggles[ti].mod_ix]
+        if id_to_new.get_cloned(oid) is .Some(nmi) {
+            toggles[ti].mod_ix = nmi
+        }
+    }
+
+    // 4. Auto-cluster overlapping features across 2+ distinct mods
+    let groups = build_overlap_groups(mods.view_of(), toggles.view_of())
+
+    let mod_count = mods.len()
+    let cfg_mods: u64 = 0
+    for m in mods {
+        if m.toggle_count > 0 { cfg_mods += 1 }
+    }
+    let tog_count = toggles.len()
+
+    s.mods = move mods
+    s.toggles = move toggles
+    s.groups = move groups
+    s.excluded_mods = move excluded
+    s.show_excluded = false
+    s.selected_mod = -1
+    s.active_instance_path = clean_path.clone()
+    s.instance_path_input = move clean_path
+    s.active_instance_label = inst_label.clone()
+    s.active_launcher = launcher.clone()
+    s.live_mode = true
+    s.total_jars_found = total_jars
+    s.show_preview = false
+
+    let skipped_n = s.excluded_mods.len()
+    let conflicts = count_live_conflicts(s)
+    s.status_text = "Loaded '$inst_label': $mod_count gameplay mod(s) ($cfg_mods configurable, $skipped_n perf/lib skipped), $tog_count toggles, $conflicts live ON 2+."
+}
+
+/// Discovers local instances and immediately scans the best matching Skyblock profile.
+pub fn init_live_state() -> AppState needs { std.sys.Env, std.sys.Fs } {
+    let s = initial_state()
+    let found = discover_instances()
+    if found.is_empty() {
+        s.status_text = "No local Minecraft instances found — paste any instance path in All Mods."
+        return s
+    }
+
+    let pick_ix: u64 = 0
+    let best_score: u64 = 0
+    for i in 0u64..found.len() {
+        let lower = std.text.ascii_lower_str(found[i].label)
+        let score: u64 = 1
+        if lower.contains("skyblock") { score += 10 }
+        if found[i].launcher == "Modrinth" { score += 5 }
+        if found[i].launcher == "Prism" { score += 4 }
+        if score > best_score {
+            best_score = score
+            pick_ix = i
+        }
+    }
+
+    let chosen_path = found[pick_ix].path.clone()
+    let chosen_label = found[pick_ix].label.clone()
+    let chosen_launcher = found[pick_ix].launcher.clone()
+    s.instances = move found
+    load_instance_into_state(mut s, chosen_path, chosen_label, chosen_launcher)
+    s
+}
+
+/// Safely applies ALL staged boolean changes across ANY config file in ANY mod:
+/// - Creates one-time `<file>.skymodhub.bak` backup per file before first edit
+/// - Patches only the exact `true`/`false` bytes (preserves formatting & JSONC comments)
+/// - Writes atomically via `std.sys.Fs.write`
+pub fn apply_real_configs(mut s: AppState) needs { std.sys.Fs } {
+    if !s.live_mode || s.active_instance_path.is_empty() {
+        s.status_text = "Load a Minecraft instance before saving config changes."
+        return
+    }
+    let changes = build_config_changes(s)
+    if changes.is_empty() {
+        s.show_preview = false
+        s.status_text = "No pending config changes to save."
+        return
+    }
+
+    // Collect distinct modified config file paths
+    let paths: Vec<str> = []
+    for ch in changes {
+        let dup = false
+        for p in paths {
+            if p == ch.config_path { dup = true }
+        }
+        if !dup { paths.push(ch.config_path.clone()) }
+    }
+
+    let toggles_saved: u64 = 0
+    let files_saved: u64 = 0
+    let failures: u64 = 0
+    let backups_created: u64 = 0
+    let last_err = ""
+
+    for rel in paths {
+        let full_path = std.path.join(s.active_instance_path, rel)
+        let read_res: Result<Vec<u8>, std.sys.IoError> = try std.sys.Fs.read(full_path)
+        let raw_bytes = match move read_res {
+            .Ok(b) => move b
+            .Err(e) => {
+                failures += 1
+                last_err = "Read failed for $rel: $e"
+                continue
+            }
+        }
+
+        let bak_path = "${full_path}.skymodhub.bak"
+        let bak_exists = std.sys.Fs.exists(bak_path) catch { std.sys.IoError { .. } => true }
+        if !bak_exists {
+            let bak_ok = true
+            match (try std.sys.Fs.write(bak_path, raw_bytes)) {
+                .Ok(_u) => {}
+                .Err(e) => {
+                    bak_ok = false
+                    failures += 1
+                    last_err = "Backup failed for $rel: $e"
+                }
+            }
+            if !bak_ok { continue }
+            backups_created += 1
+        }
+
+        let buf = move raw_bytes
+        let file_patched: u64 = 0
+        for ch in changes {
+            if ch.config_path != rel { continue }
+            match patch_bool_in(buf.view_of(), ch.key_path, ch.enabled) {
+                .Some(next_buf) => {
+                    buf = move next_buf
+                    file_patched += 1
+                }
+                .None => {
+                    failures += 1
+                    last_err = "Key not found: ${ch.key_path} in $rel"
+                }
+            }
+        }
+
+        if file_patched > 0 {
+            let wrote_ok = true
+            match (try std.sys.Fs.write(full_path, buf)) {
+                .Ok(_u) => {}
+                .Err(e) => {
+                    wrote_ok = false
+                    failures += 1
+                    last_err = "Write failed for $rel: $e"
+                }
+            }
+            if wrote_ok {
+                files_saved += 1
+                toggles_saved += file_patched
+                for ti in 0u64..s.toggles.len() {
+                    if s.toggles[ti].config_path == rel {
+                        s.toggles[ti].base_val = s.toggles[ti].cur_val
+                    }
+                }
+            }
+        }
+    }
+
+    s.show_preview = false
+    if failures > 0 {
+        s.status_text = "Saved $toggles_saved toggle(s) in $files_saved file(s); $failures error(s): $last_err"
+    } else if backups_created > 0 {
+        s.status_text = "Saved $toggles_saved toggle(s) across $files_saved file(s) ($backups_created new .skymodhub.bak backup(s))."
+    } else {
+        s.status_text = "Saved $toggles_saved toggle(s) across $files_saved file(s) (atomic write, backups kept)."
+    }
+}

@@ -1,0 +1,14 @@
+.DS_Store
+skymodhub/dist/
+skymodhub/skymodhub-app
+skymodhub/.blood/
+*.dmg
+*.zip
+*.tar.gz
+*.exe
+*.dll
+*.pdb
+*.lib
+*.exp
+*.o
+*.obj

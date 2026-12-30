@@ -1,0 +1,483 @@
+namespace skymodhub
+
+/// Primary navigation tab inside SkyModHub.
+@derive(Copy, Eq)
+pub enum ViewTab {
+    Overlaps
+    Mods
+    AllToggles
+}
+
+/// Auto-inferred Skyblock gameplay category (works generically for any mod's config keys).
+@derive(Copy, Eq)
+pub enum Category {
+    All
+    Dungeons
+    Mining
+    Farming
+    Combat
+    Economy
+    Fishing
+    HudQol
+}
+
+pub fn category_label(cat: Category) -> str {
+    match cat {
+        .All => "All Categories"
+        .Dungeons => "Dungeons"
+        .Mining => "Mining"
+        .Farming => "Farming"
+        .Combat => "Slayer & Combat"
+        .Economy => "Economy & Items"
+        .Fishing => "Fishing"
+        .HudQol => "HUD & QoL"
+    }
+}
+
+pub fn category_short(cat: Category) -> str {
+    match cat {
+        .All => "All"
+        .Dungeons => "Dungeons"
+        .Mining => "Mining"
+        .Farming => "Farming"
+        .Combat => "Combat"
+        .Economy => "Economy"
+        .Fishing => "Fishing"
+        .HudQol => "HUD & QoL"
+    }
+}
+
+pub fn category_color_rgb(cat: Category) -> u32 {
+    match cat {
+        .All => 0x8b949e
+        .Dungeons => 0xf97316
+        .Mining => 0x38bdf8
+        .Farming => 0x4ade80
+        .Combat => 0xf87171
+        .Economy => 0xfbbf24
+        .Fishing => 0x2dd4bf
+        .HudQol => 0xa78bfa
+    }
+}
+
+/// Automatically classifies any toggle/key path into a Skyblock category with zero hardcoding per mod.
+pub fn infer_category(key_path: str, label: str, mod_id: str) -> Category {
+    let text = std.text.ascii_lower_str("${mod_id} ${key_path} ${label}")
+
+    if text.contains("fish") || text.contains("feesh") || text.contains("bobber") ||
+       text.contains("seacreature") || text.contains("sea creature") || text.contains("trophy") ||
+       text.contains("hotspot") || text.contains("nessie") || text.contains("reindrake") ||
+       text.contains("chum") || text.contains("bait") || text.contains("lootshare") ||
+       text.contains("cocoon") || text.contains("thunder") {
+        return .Fishing
+    }
+    if text.contains("dungeon") || text.contains("catacomb") || text.contains("terminal") ||
+       text.contains("puzzle") || text.contains("livid") || text.contains("secret") ||
+       text.contains("partyfinder") || text.contains("party finder") || text.contains("croesus") ||
+       text.contains("leap") || text.contains("bloodcamp") || text.contains("mimic") ||
+       text.contains("simon") || text.contains("melody") || text.contains("relic") ||
+       text.contains("stellanav") || text.contains("f7") || text.contains("m7") ||
+       text.contains("terracotta") || text.contains("spiritbear") || text.contains("crypt") ||
+       text.contains("trinity") || text.contains("waterboard") || text.contains("weirdo") ||
+       text.contains("creeper") || text.contains("icefill") || text.contains("silverfish") ||
+       text.contains("salvage") || text.contains("diana") {
+        return .Dungeons
+    }
+    if text.contains("mining") || text.contains("miner") || text.contains("dwarven") ||
+       text.contains("crystal") || text.contains("hollow") || text.contains("powder") ||
+       text.contains("mithril") || text.contains("gemstone") || text.contains("glacite") ||
+       text.contains("commission") || text.contains("forge") || text.contains("metaldetector") ||
+       text.contains("metal detector") || text.contains("mineshaft") || text.contains("hotm") ||
+       text.contains("fossil") || text.contains("puzzler") || text.contains("fetchur") ||
+       text.contains("pickobulus") || text.contains("tunnel") || text.contains("corpse") ||
+       text.contains("coldoverlay") || text.contains("drill") {
+        return .Mining
+    }
+    if text.contains("garden") || text.contains("farm") || text.contains("crop") ||
+       text.contains("pest") || text.contains("visitor") || text.contains("jacob") ||
+       text.contains("compost") || text.contains("greenhouse") || text.contains("mutation") ||
+       text.contains("plot") || text.contains("barn") || text.contains("spray") ||
+       text.contains("anita") || text.contains("skymart") || text.contains("vinyl") ||
+       text.contains("contest") || text.contains("mouselock") {
+        return .Farming
+    }
+    if text.contains("slayer") || text.contains("kuudra") || text.contains("crimson") ||
+       text.contains("combat") || text.contains("bestiary") || text.contains("vanquisher") ||
+       text.contains("endermen") || text.contains("enderman") || text.contains("blaze") ||
+       text.contains("vampire") || text.contains("maddox") || text.contains("miniboss") ||
+       text.contains("boss") || text.contains("damage") || text.contains("dojo") ||
+       text.contains("ghost") || text.contains("gyro") || text.contains("ragnarock") ||
+       text.contains("quiver") || text.contains("rift") {
+        return .Combat
+    }
+    if text.contains("auction") || text.contains("bazaar") || text.contains("btrbz") ||
+       text.contains("price") || text.contains("profit") || text.contains("value") ||
+       text.contains("networth") || text.contains("museum") || text.contains("sack") ||
+       text.contains("storage") || text.contains("backpack") || text.contains("craft") ||
+       text.contains("recipe") || text.contains("chocolate") || text.contains("hoppity") ||
+       text.contains("market") || text.contains("scam") || text.contains("bits") ||
+       text.contains("npc") || text.contains("bin") || text.contains("coin") ||
+       text.contains("money") || text.contains("order") || text.contains("compactor") ||
+       text.contains("stash") || text.contains("mayor") || text.contains("trade") {
+        return .Economy
+    }
+    .HudQol
+}
+
+/// A discovered local Minecraft launcher instance containing a `mods/` folder.
+pub struct InstanceInfo {
+    pub label: str
+    pub launcher: str
+    pub path: str
+}
+
+/// Any mod JAR discovered in `<instance>/mods/`. No hardcoded mod list!
+pub struct ModEntry {
+    pub id: str
+    pub name: str
+    pub version: str
+    pub description: str
+    pub jar_name: str
+    /// Relative config file/directory path(s) discovered under `config/`.
+    pub config_files: Vec<str>
+    /// Total real boolean toggles parsed from this mod's JSON/JSONC configs.
+    pub toggle_count: u64
+    /// True if at least one boolean toggle is currently ON.
+    pub any_on: bool
+    /// Deterministic color derived from mod ID so each mod always has a distinct pill tint.
+    pub accent_rgb: u32
+}
+
+/// One real boolean toggle discovered inside any mod's config file.
+pub struct ToggleEntry {
+    pub mod_ix: u64
+    pub config_path: str
+    pub key_path: str
+    pub label: str
+    pub sig: str
+    pub category: Category
+    pub base_val: bool
+    pub cur_val: bool
+}
+
+/// Automatically discovered group of toggles from 2+ distinct mods sharing the same canonical feature.
+pub struct OverlapGroup {
+    pub sig: str
+    pub title: str
+    pub category: Category
+    pub toggle_indices: Vec<u64>
+}
+
+/// One concrete boolean toggle write that will be applied to a real config file.
+pub struct ConfigChange {
+    pub mod_ix: u64
+    pub mod_name: str
+    pub config_path: str
+    pub key_path: str
+    pub label: str
+    pub enabled: bool
+}
+
+/// Full interactive application state for SkyModHub.
+pub struct AppState {
+    pub tab: ViewTab
+    pub category: Category
+    pub search: str
+    pub instance_path_input: str
+    pub active_instance_path: str
+    pub active_instance_label: str
+    pub active_launcher: str
+    pub instances: Vec<InstanceInfo>
+    pub live_mode: bool
+    pub total_jars_found: u64
+    pub mods: Vec<ModEntry>
+    pub toggles: Vec<ToggleEntry>
+    pub groups: Vec<OverlapGroup>
+    /// When `>= 0`, the Mods tab displays the live toggle inspector for that specific mod.
+    pub selected_mod: i64
+    pub only_live_conflicts: bool
+    pub only_configurable_mods: bool
+    pub only_enabled_toggles: bool
+    /// Mods excluded automatically because they are rendering/perf/library/utility mods (not gameplay features).
+    pub excluded_mods: Vec<str>
+    pub show_excluded: bool
+    pub show_preview: bool
+    pub status_text: str
+}
+
+/// Picks a crisp, readable accent color deterministically from any mod ID string.
+pub fn mod_accent_rgb(mod_id: str) -> u32 {
+    let h: u64 = 5381
+    for i in 0u64..mod_id.len() {
+        h = ((h * 33) + mod_id.byte(i).to_u64()) % 1000003
+    }
+    let idx = h % 10
+    match idx {
+        0 => 0x3b82f6 // blue
+        1 => 0x10b981 // emerald
+        2 => 0xf59e0b // amber
+        3 => 0xa855f7 // purple
+        4 => 0x06b6d4 // cyan
+        5 => 0xf43f5e // rose
+        6 => 0x84cc16 // lime
+        7 => 0xf97316 // orange
+        8 => 0xec4899 // pink
+        _ => 0x14b8a6 // teal
+    }
+}
+
+pub fn initial_state() -> AppState {
+    AppState {
+        tab: .Overlaps
+        category: .All
+        search: ""
+        instance_path_input: ""
+        active_instance_path: ""
+        active_instance_label: "Not loaded"
+        active_launcher: "Offline"
+        instances: []
+        live_mode: false
+        total_jars_found: 0
+        mods: []
+        toggles: []
+        groups: []
+        selected_mod: -1
+        only_live_conflicts: false
+        only_configurable_mods: false
+        only_enabled_toggles: false
+        excluded_mods: []
+        show_excluded: false
+        show_preview: false
+        status_text: "Scanning local Minecraft instances..."
+    }
+}
+
+/// Distinct mod indices present in an overlap group.
+pub fn group_mod_indices(s: AppState, g_ix: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let g = s.groups[g_ix]
+    for ti in g.toggle_indices {
+        let mi = s.toggles[ti].mod_ix
+        let seen = false
+        for x in out {
+            if x == mi { seen = true }
+        }
+        if !seen { out.push(mi) }
+    }
+    out
+}
+
+/// True when a specific mod currently has at least one toggle ON inside overlap group `g_ix`.
+pub fn group_mod_is_on(s: AppState, g_ix: u64, mod_ix: u64) -> bool {
+    for ti in s.groups[g_ix].toggle_indices {
+        let t = s.toggles[ti]
+        if t.mod_ix == mod_ix && t.cur_val {
+            return true
+        }
+    }
+    false
+}
+
+/// Counts distinct mods inside `g_ix` that currently have a toggle turned ON.
+pub fn group_active_mod_count(s: AppState, g_ix: u64) -> u64 {
+    let mods = group_mod_indices(s, g_ix)
+    let on: u64 = 0
+    for mi in mods {
+        if group_mod_is_on(s, g_ix, mi) { on += 1 }
+    }
+    on
+}
+
+pub fn group_is_live_conflict(s: AppState, g_ix: u64) -> bool {
+    group_active_mod_count(s, g_ix) >= 2
+}
+
+pub fn group_has_pending_changes(s: AppState, g_ix: u64) -> bool {
+    for ti in s.groups[g_ix].toggle_indices {
+        if s.toggles[ti].cur_val != s.toggles[ti].base_val {
+            return true
+        }
+    }
+    false
+}
+
+pub fn count_live_conflicts(s: AppState) -> u64 {
+    let n: u64 = 0
+    for i in 0u64..s.groups.len() {
+        if group_is_live_conflict(s, i) { n += 1 }
+    }
+    n
+}
+
+pub fn count_configurable_mods(s: AppState) -> u64 {
+    let n: u64 = 0
+    for i in 0u64..s.mods.len() {
+        if s.mods[i].toggle_count > 0 { n += 1 }
+    }
+    n
+}
+
+pub fn count_pending_changes(s: AppState) -> u64 {
+    let n: u64 = 0
+    for i in 0u64..s.toggles.len() {
+        if s.toggles[i].cur_val != s.toggles[i].base_val { n += 1 }
+    }
+    n
+}
+
+pub fn build_config_changes(s: AppState) -> Vec<ConfigChange> {
+    let out: Vec<ConfigChange> = []
+    for i in 0u64..s.toggles.len() {
+        let t = s.toggles[i]
+        if t.cur_val != t.base_val {
+            out.push(ConfigChange {
+                mod_ix: t.mod_ix
+                mod_name: s.mods[t.mod_ix].name.clone()
+                config_path: t.config_path.clone()
+                key_path: t.key_path.clone()
+                label: t.label.clone()
+                enabled: t.cur_val
+            })
+        }
+    }
+    out
+}
+
+pub fn count_groups_in_category(s: AppState, cat: Category) -> u64 {
+    if cat == .All { return s.groups.len() }
+    let n: u64 = 0
+    for i in 0u64..s.groups.len() {
+        if s.groups[i].category == cat { n += 1 }
+    }
+    n
+}
+
+pub fn count_toggles_in_category(s: AppState, cat: Category) -> u64 {
+    if cat == .All { return s.toggles.len() }
+    let n: u64 = 0
+    for i in 0u64..s.toggles.len() {
+        if s.toggles[i].category == cat { n += 1 }
+    }
+    n
+}
+
+pub fn matches_group(s: AppState, g_ix: u64) -> bool {
+    let g = s.groups[g_ix]
+    if s.category != .All && g.category != s.category {
+        return false
+    }
+    if s.only_live_conflicts && !group_is_live_conflict(s, g_ix) {
+        return false
+    }
+    let q = std.text.ascii_lower_str(s.search.trim())
+    if q.is_empty() { return true }
+    if std.text.ascii_lower_str(g.title).contains(q) { return true }
+    if std.text.ascii_lower_str(g.sig).contains(q) { return true }
+    for ti in g.toggle_indices {
+        let t = s.toggles[ti]
+        if std.text.ascii_lower_str(s.mods[t.mod_ix].name).contains(q) { return true }
+        if std.text.ascii_lower_str(t.key_path).contains(q) { return true }
+        if std.text.ascii_lower_str(t.label).contains(q) { return true }
+    }
+    false
+}
+
+pub fn matches_mod(s: AppState, mod_ix: u64) -> bool {
+    let m = s.mods[mod_ix]
+    if s.only_configurable_mods && m.toggle_count == 0 {
+        return false
+    }
+    let q = std.text.ascii_lower_str(s.search.trim())
+    if q.is_empty() { return true }
+    if std.text.ascii_lower_str(m.name).contains(q) { return true }
+    if std.text.ascii_lower_str(m.id).contains(q) { return true }
+    if std.text.ascii_lower_str(m.description).contains(q) { return true }
+    if std.text.ascii_lower_str(m.jar_name).contains(q) { return true }
+    for cf in m.config_files {
+        if std.text.ascii_lower_str(cf).contains(q) { return true }
+    }
+    false
+}
+
+pub fn matches_toggle(s: AppState, ti: u64, filter_mod: i64) -> bool {
+    let t = s.toggles[ti]
+    if filter_mod >= 0 && t.mod_ix != filter_mod.to_u64() {
+        return false
+    }
+    if s.category != .All && t.category != s.category {
+        return false
+    }
+    if s.only_enabled_toggles && !t.cur_val {
+        return false
+    }
+    let q = std.text.ascii_lower_str(s.search.trim())
+    if q.is_empty() { return true }
+    if std.text.ascii_lower_str(t.label).contains(q) { return true }
+    if std.text.ascii_lower_str(t.key_path).contains(q) { return true }
+    if std.text.ascii_lower_str(s.mods[t.mod_ix].name).contains(q) { return true }
+    if std.text.ascii_lower_str(t.config_path).contains(q) { return true }
+    false
+}
+
+/// Flips a single real toggle by index.
+pub fn flip_toggle(mut s: AppState, ti: u64) {
+    if ti >= s.toggles.len() { return }
+    let next = !s.toggles[ti].cur_val
+    s.toggles[ti].cur_val = next
+    let word = if next { "ON" } else { "OFF" }
+    let mname = s.mods[s.toggles[ti].mod_ix].name.clone()
+    let lbl = s.toggles[ti].label.clone()
+    s.status_text = "Staged: $mname · $lbl -> $word."
+}
+
+/// Assigns exclusive ownership of an auto-detected overlap group to `owner_mod_ix`
+/// (or `-1` to turn OFF all toggles in the group across every competing mod).
+pub fn set_group_owner(mut s: AppState, g_ix: u64, owner_mod_ix: i64) {
+    if g_ix >= s.groups.len() { return }
+    let title = s.groups[g_ix].title.clone()
+    let changed: u64 = 0
+    for i in 0u64..s.groups[g_ix].toggle_indices.len() {
+        let ti = s.groups[g_ix].toggle_indices[i]
+        let mi = s.toggles[ti].mod_ix
+        let want = owner_mod_ix >= 0 && mi == owner_mod_ix.to_u64()
+        if s.toggles[ti].cur_val != want {
+            s.toggles[ti].cur_val = want
+            changed += 1
+        }
+    }
+    if owner_mod_ix < 0 {
+        s.status_text = "Staged: disabled '$title' across all competing mods ($changed change(s))."
+    } else {
+        let mname = s.mods[owner_mod_ix.to_u64()].name.clone()
+        s.status_text = "Staged: '$title' -> $mname ($changed change(s), others turned OFF)."
+    }
+}
+
+/// Auto-resolves every live conflict by keeping the first currently-ON mod and turning off duplicates.
+pub fn auto_resolve_all_conflicts(mut s: AppState) {
+    let resolved: u64 = 0
+    for gi in 0u64..s.groups.len() {
+        if !group_is_live_conflict(s, gi) { continue }
+        let keep_mod: i64 = -1
+        for i in 0u64..s.groups[gi].toggle_indices.len() {
+            let ti = s.groups[gi].toggle_indices[i]
+            if s.toggles[ti].cur_val && keep_mod < 0 {
+                keep_mod = s.toggles[ti].mod_ix.to_i64()
+            }
+        }
+        if keep_mod >= 0 {
+            set_group_owner(mut s, gi, keep_mod)
+            resolved += 1
+        }
+    }
+    s.status_text = "Staged resolution for $resolved live conflict(s) — click 'Review & Save' to apply."
+}
+
+/// Reverts all staged changes back to the on-disk baseline values.
+pub fn reset_changes(mut s: AppState) {
+    for i in 0u64..s.toggles.len() {
+        s.toggles[i].cur_val = s.toggles[i].base_val
+    }
+    s.show_preview = false
+    s.status_text = "Reverted all pending changes to match disk."
+}
