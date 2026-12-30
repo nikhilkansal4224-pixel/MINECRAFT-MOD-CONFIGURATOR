@@ -60,8 +60,14 @@ cat > "$APP/Contents/Info.plist" << EOF
 </plist>
 EOF
 
-echo "Ad-hoc signing $APP..."
-codesign --force --deep --sign - "$APP"
+# Sign with Apple Developer ID when configured; otherwise fall back to ad-hoc signing.
+if [ -n "${APPLE_SIGNING_IDENTITY:-}" ]; then
+  echo "Signing $APP with Developer ID identity..."
+  codesign --force --deep --options runtime --timestamp --sign "$APPLE_SIGNING_IDENTITY" "$APP"
+else
+  echo "Ad-hoc signing $APP (set APPLE_SIGNING_IDENTITY + notarization env vars for Gatekeeper-trusted builds)..."
+  codesign --force --deep --sign - "$APP"
+fi
 
 DMG_OUT="$DIST/SkyModHub-$VERSION-$HOST.dmg"
 rm -rf "$DMG_STAGE" "$DMG_OUT" "$DIST/SkyModHub-$VERSION-$HOST.zip"
@@ -70,6 +76,23 @@ cp -R "$APP" "$DMG_STAGE/"
 ln -s /Applications "$DMG_STAGE/Applications"
 hdiutil create -volname "SkyModHub" -srcfolder "$DMG_STAGE" -ov -format UDZO "$DMG_OUT"
 rm -rf "$DMG_STAGE" "$DIST/skymodhub-bin"
+
+# Optionally sign, notarize, and staple the DMG when Apple credentials are provided.
+if [ -n "${APPLE_SIGNING_IDENTITY:-}" ]; then
+  codesign --force --timestamp --sign "$APPLE_SIGNING_IDENTITY" "$DMG_OUT"
+  if [ -n "${APPLE_ID:-}" ] && [ -n "${APPLE_TEAM_ID:-}" ] && [ -n "${APPLE_APP_PASSWORD:-}" ]; then
+    echo "Notarizing $DMG_OUT with Apple notarytool..."
+    xcrun notarytool submit "$DMG_OUT" \
+      --apple-id "$APPLE_ID" \
+      --team-id "$APPLE_TEAM_ID" \
+      --password "$APPLE_APP_PASSWORD" \
+      --wait
+    xcrun stapler staple "$DMG_OUT"
+    echo "Notarized and stapled $DMG_OUT"
+  else
+    echo "Note: APPLE_ID / APPLE_TEAM_ID / APPLE_APP_PASSWORD not all set; skipped notarization."
+  fi
+fi
 
 echo "Done:"
 ls -lh "$DMG_OUT"

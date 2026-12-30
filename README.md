@@ -84,6 +84,21 @@ git push origin v0.2.1
 ```
 The workflow publishes `.dmg`, `.deb` (`x86_64` & `arm64`), `-Setup.exe`, and `SHA256SUMS.txt`.
 
+### First-Launch OS Warnings (Unsigned Builds)
+
+Because SkyModHub is an open-source project without paid Apple Developer ID / Windows EV certificates yet, macOS Gatekeeper and Windows SmartScreen may show an "unverified developer" prompt on first launch:
+
+- **macOS:** After dragging `SkyModHub.app` to Applications, open **System Settings → Privacy & Security** and click **Open Anyway** (or run `xattr -dr com.apple.quarantine /Applications/SkyModHub.app`).
+- **Windows:** Click **More info** → **Run anyway**.
+- **Linux:** Install with `sudo apt install ./SkyModHub-*.deb` (no blocking warning).
+
+### Enabling Signed & Notarized Releases
+
+The packaging scripts and workflow already include optional code-signing hooks:
+
+- **Windows (free for open source):** Apply for a free certificate through [**SignPath Foundation**](https://signpath.org/) (or use any OV/EV cert via GitHub Secrets `WINDOWS_CERT_PFX_B64` and `WINDOWS_CERT_PASSWORD`).
+- **macOS:** Apple requires an Apple Developer Program account for notarization. Add GitHub Secrets `APPLE_CERT_P12` (base64), `APPLE_CERT_PASSWORD`, `APPLE_SIGNING_IDENTITY`, `APPLE_ID`, `APPLE_TEAM_ID`, and `APPLE_APP_PASSWORD` to automatically sign, notarize, and staple the `.dmg`.
+
 ## License
 
 Released under the [MIT License](LICENSE).

@@ -14,6 +14,25 @@ $BloodBin = if (Get-Command blood -ErrorAction SilentlyContinue) {
     Join-Path $env:LOCALAPPDATA "Programs\Blood\bin\blood.exe"
 }
 
+function Sign-IfConfigured([string]$FilePath) {
+    if (-not $env:WINDOWS_CERT_PFX -or -not $env:WINDOWS_CERT_PASSWORD) { return }
+    $Signtool = (Get-Command signtool -ErrorAction SilentlyContinue).Source
+    if (-not $Signtool) {
+        $Found = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin" -Recurse -Filter "signtool.exe" -ErrorAction SilentlyContinue |
+            Where-Object { $_.FullName -match '\\x64\\' } |
+            Sort-Object FullName -Descending |
+            Select-Object -First 1
+        if ($Found) { $Signtool = $Found.FullName }
+    }
+    if (-not $Signtool) {
+        Write-Warning "signtool.exe not found; skipping signing for $FilePath"
+        return
+    }
+    Write-Host "Signing $FilePath..."
+    & $Signtool sign /fd SHA256 /f $env:WINDOWS_CERT_PFX /p $env:WINDOWS_CERT_PASSWORD /tr http://timestamp.digicert.com /td SHA256 $FilePath
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+}
+
 Write-Host "Building SkyModHub v$Version (windows-x86_64) in release mode..."
 New-Item -ItemType Directory -Force -Path $Dist | Out-Null
 Push-Location $Root
@@ -24,7 +43,8 @@ try {
     Pop-Location
 }
 
-# Locate Inno Setup compiler (iscc)
+Sign-IfConfigured $ExePath
+
 $Iscc = (Get-Command iscc -ErrorAction SilentlyContinue).Source
 if (-not $Iscc) {
     $Candidate = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
@@ -40,4 +60,5 @@ if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 Remove-Item -Force $ExePath -ErrorAction SilentlyContinue
 $SetupOut = Join-Path $Dist "SkyModHub-$Version-windows-x86_64-Setup.exe"
+Sign-IfConfigured $SetupOut
 Write-Host "Done: $SetupOut"
