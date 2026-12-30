@@ -46,7 +46,7 @@ jobs:
           APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
         run: |
           VER="${GITHUB_REF_NAME#v}"
-          if [ "$VER" = "$GITHUB_REF_NAME" ]; then VER="0.2.1"; fi
+          if [ "$VER" = "$GITHUB_REF_NAME" ]; then VER="0.2.2"; fi
           blood check
           blood test
           sh packaging/package-macos.sh "$VER"
@@ -78,7 +78,7 @@ jobs:
         working-directory: skymodhub
         run: |
           VER="${GITHUB_REF_NAME#v}"
-          if [ "$VER" = "$GITHUB_REF_NAME" ]; then VER="0.2.1"; fi
+          if [ "$VER" = "$GITHUB_REF_NAME" ]; then VER="0.2.2"; fi
           blood check
           blood test
           sh packaging/package-linux.sh "$VER"
@@ -120,7 +120,7 @@ jobs:
         env:
           WINDOWS_CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
         run: |
-          $ver = if ($env:GITHUB_REF_NAME -match '^v(.+)$') { $matches[1] } else { "0.2.1" }
+          $ver = if ($env:GITHUB_REF_NAME -match '^v(.+)$') { $matches[1] } else { "0.2.2" }
           blood check
           blood test
           .\packaging\package-windows.ps1 -Version $ver
