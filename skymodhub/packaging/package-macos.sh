@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 
-VERSION="${1:-0.2.0}"
+VERSION="${1:-0.2.1}"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 DIST="$ROOT/dist"
 APP="$DIST/SkyModHub.app"
@@ -63,17 +63,13 @@ EOF
 echo "Ad-hoc signing $APP..."
 codesign --force --deep --sign - "$APP"
 
-ZIP_OUT="$DIST/SkyModHub-$VERSION-$HOST.zip"
-rm -f "$ZIP_OUT"
-(cd "$DIST" && ditto -c -k --sequesterRsrc --keepParent "SkyModHub.app" "$ZIP_OUT")
-
 DMG_OUT="$DIST/SkyModHub-$VERSION-$HOST.dmg"
-rm -rf "$DMG_STAGE" "$DMG_OUT"
+rm -rf "$DMG_STAGE" "$DMG_OUT" "$DIST/SkyModHub-$VERSION-$HOST.zip"
 mkdir -p "$DMG_STAGE"
 cp -R "$APP" "$DMG_STAGE/"
 ln -s /Applications "$DMG_STAGE/Applications"
 hdiutil create -volname "SkyModHub" -srcfolder "$DMG_STAGE" -ov -format UDZO "$DMG_OUT"
-rm -rf "$DMG_STAGE"
+rm -rf "$DMG_STAGE" "$DIST/skymodhub-bin"
 
 echo "Done:"
-ls -lh "$ZIP_OUT" "$DMG_OUT"
+ls -lh "$DMG_OUT"

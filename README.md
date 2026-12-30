@@ -28,9 +28,10 @@ A fast, native desktop app built in [**Blood**](https://github.com/anomalyco/blo
     ├── catalog_tests.blood         # Unit tests (including MemFs backup/write roundtrip)
     └── packaging/
         ├── icon.icns / icon.ico / icon.png
-        ├── package-macos.sh        # Builds .app, .dmg, and .zip
-        ├── package-linux.sh        # Builds .tar.gz + .desktop + install.sh
-        └── package-windows.ps1     # Builds .zip with embedded icon & VERSIONINFO
+        ├── skymodhub.iss           # Inno Setup script for Windows Setup.exe
+        ├── package-macos.sh        # Builds SkyModHub.app + .dmg installer
+        ├── package-linux.sh        # Builds .deb installer
+        └── package-windows.ps1     # Builds -Setup.exe installer
 ```
 
 ## Development
@@ -45,38 +46,43 @@ blood lint
 blood run
 ```
 
-## Packaging
+## Installers
 
-### macOS (`arm64` / `x86_64`)
+Every release publishes native single-file installers (no zips):
+
+| Platform | Installer |
+|---|---|
+| **macOS** (`arm64`) | `SkyModHub-<ver>-macos-arm64.dmg` (drag `SkyModHub.app` to Applications) |
+| **Windows** (`x86_64`) | `SkyModHub-<ver>-windows-x86_64-Setup.exe` (Inno Setup wizard with Start Menu, Desktop option & uninstaller) |
+| **Linux** (`x86_64` / `arm64`) | `SkyModHub-<ver>-linux-<arch>.deb` (double-click or `sudo apt install ./SkyModHub-*.deb`) |
+
+### Build locally
+
+**macOS (`arm64` / `x86_64`):**
 ```sh
 cd skymodhub
-sh packaging/package-macos.sh 0.2.0
+sh packaging/package-macos.sh 0.2.1
 ```
-Produces `dist/SkyModHub.app`, `dist/SkyModHub-0.2.0-macos-arm64.dmg`, and `dist/SkyModHub-0.2.0-macos-arm64.zip`.
 
-### Linux (`x86_64` / `arm64`)
-Requires Clang 16+ and GTK/X11/Wayland development headers:
+**Linux (`x86_64` / `arm64`):** requires Clang 16+, `dpkg-dev`, and GTK/X11/Wayland dev headers:
 ```sh
 cd skymodhub
-sh packaging/package-linux.sh 0.2.0
+sh packaging/package-linux.sh 0.2.1
 ```
-Produces `dist/SkyModHub-0.2.0-linux-<arch>.tar.gz` containing the binary, icon, `.desktop` entry, and `install.sh`.
 
-### Windows (`x86_64`)
-Requires Blood, Clang 16+, `lld-link`, MSVC C++ Build Tools, and Windows SDK:
+**Windows (`x86_64`):** requires Blood, Clang 16+, `lld-link`, MSVC C++ Build Tools, Windows SDK, and Inno Setup 6:
 ```powershell
 cd skymodhub
-.\packaging\package-windows.ps1 -Version 0.2.0
+.\packaging\package-windows.ps1 -Version 0.2.1
 ```
-Produces `dist/SkyModHub-0.2.0-windows-x86_64.zip` with `SkyModHub.exe` (icon and `VERSIONINFO` embedded natively from `package.blood`).
 
 ### Automated Releases (GitHub Actions)
 Tag a commit with `vX.Y.Z` and push it (or trigger **Release Packages** manually in the Actions tab):
 ```sh
-git tag v0.2.0
-git push origin v0.2.0
+git tag v0.2.1
+git push origin v0.2.1
 ```
-The workflow builds native artifacts for **macOS (`arm64`)**, **Linux (`x86_64` & `arm64`)**, and **Windows (`x86_64`)** along with `SHA256SUMS.txt`.
+The workflow publishes `.dmg`, `.deb` (`x86_64` & `arm64`), `-Setup.exe`, and `SHA256SUMS.txt`.
 
 ## License
 
